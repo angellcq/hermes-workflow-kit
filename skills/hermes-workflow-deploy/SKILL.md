@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-deploy
 description: "Use when user says 部署工作流/装流程/换机部署 to a project."
-version: 2.0.1
+version: 2.0.3
 platforms: [windows, linux, macos]
 ---
 
@@ -34,8 +34,9 @@ bash "$K"/bootstrap-machine.sh --project <项目根> --board <板名> --apply  #
 ## §1 v5.0 五条硬事实（写错就装不成，逐条给验证命令）
 
 1. **`claude --version` ≥ 2.1.300**，否则 `claude --agent` 不认子代理。验证：`claude --version`，低于阈值先升级再继续，装了角色也白装。
-2. **`~/.claude/agents/` 里的 `cc-*.md` 数量 = `通用角色库/` 顶层角色数**（现为 10：A 级 7 + B 级 3；6 个 C 级/重叠角色已移入 `deprecated/`，不再装成 agent）。
-   验证：`ls ~/.claude/agents/cc-*.md | wc -l` 应等于 `ls 通用角色库/*.md | wc -l`；两者不等时多出来的是陈旧副本，删掉；少则重装。
+2. **`~/.claude/agents/` 里的 `cc-*.md` 数量 = `通用角色库/` 顶层角色数**（现为 10：A 级 7 + B 级 3；其余角色已移入 `deprecated/`，包括 `frontend-developer`——它的前端域整体移交 `cx-` Codex 车道）。
+   验证：`ls ~/.claude/agents/cc-*.md | wc -l` 应等于 `ls 通用角色库/*.md | wc -l`；多出来的是陈旧副本，删掉；少则重装。
+   注：`cx-*` 是另一条车道（Codex 执行），**不装 agent、不建 profile**，这里只数 `cc-*`。
 3. **`hermes cron create` 的 schedule 是第一个位置参数**（没有 `--every` 这种 flag），job 名用 `--name`，
    `--script` **只认 `$HERMES_HOME/scripts/` 下的文件名**（不收路径）→ 哨兵包装壳必须先拷进
    `$HERMES_HOME/scripts/`，再挂 cron。
@@ -54,13 +55,13 @@ bash "$K"/bootstrap-machine.sh --project <项目根> --board <板名> --apply  #
    ```bash
    bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目根> --prune
    ```
-   期望：`目录镜像完成`、校验段两列全 0、`角色=11 废弃=5`。失败症状：`✗ ... 不存在`（路径盘符错，见 §1 第 5 条）；
-   角色数不是 11 → 顶层残留旧副本没删干净，用 `--prune` 重跑或按 `diff -rq` 的 `Only in` 逐个 `rm -f`（**逐文件，不整目录 rm -rf**——整目录删会被安全层拦）。
+   期望：`目录镜像完成`、校验段两列全 0、`角色=N 废弃=M`（与仓库 `通用角色库/` 顶层及 `deprecated/` 的数量一致）。失败症状：`✗ ... 不存在`（路径盘符错，见 §1 第 5 条）；
+   角色数对不上 → 顶层残留旧副本没删干净，用 `--prune` 重跑或按 `diff -rq` 的 `Only in` 逐个 `rm -f`（**逐文件，不整目录 rm -rf**——整目录删会被安全层拦）。
 2. **装角色**（CC agent，不是 Hermes profile）：
    ```bash
    bash scripts/install-claude-agents.sh --dry-run   # 先看将要做什么
    bash scripts/install-claude-agents.sh             # 加 cc- 前缀、改写 frontmatter name、幂等
-   ls ~/.claude/agents/cc-*.md | wc -l   # 期望 10（＝通用角色库顶层 .md 数）
+   ls ~/.claude/agents/cc-*.md | wc -l   # 应等于 `ls 通用角色库/*.md | wc -l`（现 10）
    ```
    角色库源文件是裸名（`backend-developer.md` 等，无 `cc-` 前缀），**不能用 `cp` 直装**——CC 按
    frontmatter `name:` 匹配 agent，直接 cp 过去 `claude --agent cc-<角色>` 必报找不到。
@@ -80,6 +81,21 @@ bash "$K"/bootstrap-machine.sh --project <项目根> --board <板名> --apply  #
    ```
    schedule 是第一个位置参数；`--script` 只认 `$HERMES_HOME/scripts/` 下的文件名、`--no-agent` 不烧 token
    （§1 第 3 条）。`unrecognized arguments: --every` = 写法退化了（§4）。
+
+### §2.1 给「已有 `.hermes/`、但从未接线」的项目补板 + 哨兵
+
+症状：`verify-deploy.sh` 报 **3 通过 / 6 失败**，且失败项清一色是 `V6 缺 .../config/wf.env`、`V2/V7–V10 板名未知`，而 V3/V4/V5 全绿——资产是最新的，只是没建板、没挂 cron。
+
+1. **先查既有板，别按项目名新建**：`hermes kanban boards`，再对候选板 `cat "$HERMES_HOME/kanban/boards/<slug>/board.json"` 比对 `default_workdir`。板名常常**不等于**项目名（历史 slug 如 `jtmcp`、`kjzfd`），按项目名新建会拿到一个空板、把历史卡和组织关系都丢掉，而且你写的 `WF_BOARD` 会和真实板对不上。
+2. **`--board` 是单值，`--project` 可重复** → 多个项目各有不同板时，**一个项目跑一次** bootstrap，别指望一次传四组：
+   ```bash
+   bash scripts/bootstrap-machine.sh --project <项目根> --board <既有板slug> --apply --with-cron
+   ```
+   一次就把 `wf.env`（板名 + `WF_REPO`/`WF_PYTHON`/`WF_BASH`）、包装壳 `sentinel-<板>.sh`、`sentinel-<板>` cron（every 5m / --no-agent）都落好。
+3. **接线不会误派旧卡**：哨兵对空 `assignee` 打 `SKIP <tid> assignee-not-lane`，历史 todo 卡不会被派单；会报事的是 `status=ready` 且 assignee 为空的卡（watchdog 报 `ASSIGNEE_DRIFT`）。
+4. **验收**：`bash scripts/verify-deploy.sh --project <项目根> --skip-repo-tests` 应 **9 通过 / 0 失败**，V9 tick 行 `rc=0 dispatched=0 total_ready=0`；`hermes cron list` 里能数到 `sentinel-<板>`。
+5. 新 `wf.env` 通常被 `.gitignore` 挡住，`git status` 里看不到它——**不代表没生成**，`cat` 一遍确认板名。
+6. 新建板若 `default_workdir` 为空，把板目录 `board.json` 的 `default_workdir` 补成项目绝对路径（先用 `.bak.<ts>` 备份），否则按板默认目录建卡会没有工作区。
 
 ## §3 验收：先跑 verify-deploy.sh（v5.0-P9 起，一条命令替代原四件套）
 
@@ -107,17 +123,25 @@ bash <kit根>/scripts/verify-deploy.sh --project <项目根> --board <板名>
   `rc=0 ... total_ready=N`；`python "$HERMES_HOME/scripts/kanban-watchdog.py" --board <板>` 无
   `SENTINEL_DEAD`（有则哨兵没跑过或包装壳没补全局心跳，§1 第 4 条）。
 
+### §3.1 跑 `tests/run_tests.sh`（V1）的节奏规则
+
+- **时间预算**：整套 20–25 分钟；每个 `hermes kanban` CLI 调用约 6 秒，场景块里 `test_sentinel.sh` 最慢（约 6 分钟）。**十几分钟没有新输出不等于挂死**——先判活再动手：`time hermes kanban boards` 约 6 秒就说明只是慢，或看进程树当前在跑哪个 `tests/test_*.sh`。真挂了在 git-bash 里必须 `powershell -NoProfile -Command "taskkill /PID <pid> /T /F"`（`taskkill //PID` 无效）。
+- **套件跑着时不要改仓库里的文档/skill**：引用完整性是静态扫描，会抓到「改了但还没补前缀」的中间态，凭空多一条失败。
+- **某一步失败先单独重跑那一步的命令**（引用完整性就是 `python scripts/check-references.py`），全绿即通过；不要为一条失败重跑 25 分钟全套。
+- **说明文字里不要裸写相对 `$HERMES_HOME` 的路径**：`scripts/check-references.py` 只剥以 `~` 或 `$VAR` 开头的 token，不加前缀的部署目标路径会被当仓内路径报断链（本节自己就踩过一次）；写成 `$HH/skills/...` 或 `$HERMES_HOME/skills/...`。
+
 ## §4 换机常见失败对照表（症状 → 真因 → 修法）
 
 | 症状 | 真因 | 修法 |
 |---|---|---|
-| `total_ready=0` 永远为 0 | 板名不一致（看板 slug ≠ `WF_BOARD`）或 assignee 无车道前缀（`cc-`/`cx-`） | 对齐 slug 与 `wf.env`；卡片的 assignee 改成 `cc-*`（业务，claude 车道）或 `cx-*`（前端，codex 车道）角色名（`~/.claude/agents/` 里 10 个之一，cx- 不装 agent） |
+| `total_ready=0` 永远为 0 | 板名不一致（看板 slug ≠ `WF_BOARD`）或 assignee 无车道前缀（`cc-` 业务 / `cx-` 前端） | 对齐 slug 与 `wf.env`；卡片 assignee 改成 `cc-*`（业务，claude 车道）或 `cx-*`（前端，codex 车道）；`wf.env` 的 `WF_AGENT_PREFIX` 必须是逗号列表 `cc-,cx-`，设成单串会让哨兵只认一条车道 |
 | `SENTINEL_DEAD no-state` | 哨兵没跑过一次，或包装壳 tick 成功后没补 touch `$HERMES_HOME/logs/sentinel_state.json` 全局心跳 | 先手动跑一次 `sentinel_tick.py`（§3 第 3 条）；检查包装壳是否补了全局心跳（§1 第 4 条） |
 | `claude --agent` 报错 | 角色没装进 `~/.claude/agents/`，或 claude 版本 < 2.1.300 | `bash scripts/install-claude-agents.sh`（§2 第 2 步）；`claude --version` 升级（§1 第 1 条） |
 | `cron create` 报 `unrecognized arguments: --every`（或把名字当 schedule） | schedule 是第一个位置参数，job 名用 `--name`，不是第九个 flag | `hermes cron create "every 5m" --no-agent --name sentinel-<板> --script sentinel-<板>.sh --deliver local`（§1 第 3 条） |
 | `cannot change to '/c/...'` | 给原生程序传了 MSYS 路径 | 改写 `C:/x/y` 盘符正斜杠（§1 第 5 条） |
-| `--check` 报「全局 watchdog md5 不一致（旧版）」但两文件明明同字节 | `md5sum` 是原生程序，反斜杠路径被 MSYS 当含特殊字符 → 整行加前缀 `\` 并转义，`cut -d' ' -f1` 拿到 `\<hash>` 恒不等 | P11.2 起统一走 `_md5()`（`to_native` + `cut` + `tr -d '\r'` + `sed 's/^\\//'`）；自己写脚本比对 hash 时照抄这串，别裸用 `md5sum`。空 hash 不能当"一致" |
-| 全局技能列表里多出一个 `kanban-executor.bak.<ts>` | 旧副本被 `mv` 到 `$HERMES_HOME/skills/devops/` **内部**，技能发现把它当新技能（同本名歧义、索引翻倍） | P11.2 起备份落 `$HERMES_HOME/.skill-backups/`；已污染的目录手工挪出去即可（`mv` 到 `.skill-backups/`） |
+| `bootstrap-machine.sh --check` 报 watchdog / 技能副本「md5 不一致（旧版）」，但两份字节相同 | `md5sum` 是原生 exe，反斜杠 Windows 路径没过 `to_native` → MSYS 转义，$1 被整行加 `\` 前缀，`cut -d' ' -f1` 拿到 `\<hash>` 恒不等于 hash | 比对统一走 `_md5()`：`md5sum "$(to_native "$1")" 2>/dev/null \| cut -d' ' -f1 \| tr -d '\r' \| sed 's/^\\//'`；**空 hash 不算一致**（防读不到时假绿）。新增比对点照抄这个函数，别直接裸调 md5sum |
+| 技能索引里凭空多出 `devops/kanban-executor.bak.<时间戳>` 这类同名技能 | 旧技能副本被 `mv` 成 `$HERMES_HOME/skills/.../x.bak.<ts>`，备份目录落在 skills 树**内部** → 被技能发现当成新技能 | 备份一律落 `$HERMES_HOME/.skill-backups/`；`skills/` 树下永远不留 `.bak` 目录，发现 stray 就 `mv` 出去并数一遍 |
+| 验收恒为 **3 通过 / 6 失败**，失败项全带「板名未知 / 缺 `config/wf.env`」 | 项目只有 `.hermes/` 资产，从未建板、没挂哨兵 | 按 §2.1 补板接线：先查既有板 slug → `bootstrap-machine.sh --project <p> --board <slug> --apply --with-cron` → 重跑 verify 至 9/0 |
 
 ## §5 回滚
 

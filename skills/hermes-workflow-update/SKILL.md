@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-update
-description: Use when 用户说「更新工作流」. 拉 GitHub 最新套件镜像同步到项目 .hermes/.
-version: 1.4.0
+description: Use when 说「更新工作流」或问全流程部署是否最新。同步或只读核查 .hermes/。
+version: 1.5.1
 platforms: [windows]
 metadata:
   hermes:
@@ -63,6 +63,39 @@ metadata:
 
 `README.md`、`DEPLOY.md`、`LICENSE`、`tests/`、`.git/`、`.gitignore`、`.gitattributes`。
 
+## 只读核查「全流程是不是最新」（用户常这样问，别顺手更新）
+
+用户说「检查一下这里的全流程部署是不是最新的」= **只读审计，不是「更新工作流」**：全程 `fetch`/`diff`/`md5`，不 pull、不覆盖、不删。先出结论，需要动的地方单独问（替换全局件属核心原则 4）。顺序：
+
+1. **套件源新鲜度**（不要直接 pull）：`git -C "$SRC" fetch origin` 后 `git log --oneline HEAD..origin/main`（落后几条）与 `origin/main..HEAD`（本机未推几条）**各看一遍**；两者皆空 = 套件缓存即最新。
+2. **镜像三件套校验**（口径同执行步骤 5，只读版）：
+   ```bash
+   for d in Hermes模板库 skills config scripts 通用角色库; do
+     only=$(diff -rq "$PROJ/.hermes/$d" "$SRC/$d" | grep -c "^Only in $PROJ")
+     miss=$(diff -rq "$PROJ/.hermes/$d" "$SRC/$d" | grep -c "^Only in $SRC")
+     diffc=$(diff -rq "$PROJ/.hermes/$d" "$SRC/$d" | grep -c "^Files")
+     echo "  $d: 目标多余=$only 目标缺失=$miss 内容不一致=$diffc"
+   done
+   md5sum "$SRC/Hermes_制度层.md" "$PROJ/.hermes/Hermes制度层.md" | cut -c1-10   # USAGE/通用角色库说明 同法
+   ```
+   CHANGELOG 只能用行集合差判（`comm -23 SRC PROJ | wc -l` **必须为 0** = 项目版含套件全部条目；`comm -13` 的数是项目本地记录，属正常），**md5 判 CHANGELOG 恒不等**，别把它当陈旧结论。
+3. **先排掉四类假阳性再下「不一致」结论**，否则会把正常状态报成陈旧：
+   - `config/wf.env` 只在目标侧存在（`Only in PROJ`）→ 项目自己的派单配置（板名/前缀/并发），**正确状态**。
+   - `scripts/__pycache__/*.pyc`（`Files ... differ`）→ 运行产物，逐字节必不同，不算内容不一致。
+   - `<项目>/.hermes/DEPLOY.md` 等历史单文件 → 早先部署遗留，不在映射内，无功能影响。
+   - 项目侧多出的任务卡/`tasks/`/`logs/`/`Hermes制度层.md` 本地增补段 → 项目自有，保留。
+4. **报版本 + 一把总闸**：报镜像首条 CHANGELOG 版本与套件 `git log -1 --format='%h %ad %s' --date=short`，再跑 `bash "$SRC/scripts/bootstrap-machine.sh" --check --project <项目根> --board <板>`，要 `OK=13 WARN=0 FAIL=0`（角色 cc-*.md 数与仓库顶层一致、wf.env 与 --board 一致、watchdog md5 一致、cron 已挂、心跳存在）。
+5. **两层分开报，别混成一句「不是最新」**：① 项目 `.hermes/` 镜像；② 运行时全局副本（`$HERMES_HOME/skills/devops/*`、`$HERMES_HOME/scripts/*`）。常见结论是「镜像最新 / 全局有漂移」。
+6. **全局副本漂移是双向的，别只假设一个方向**：
+   ```bash
+   for s in $(ls "$SRC/skills"); do
+     vG=$(grep -m1 '^version:' "$G/devops/$s/SKILL.md" 2>/dev/null | tr -d '\r')
+     vS=$(grep -m1 '^version:' "$SRC/skills/$s/SKILL.md" | tr -d '\r')
+     echo "$s: 全局[$vG] 套件[$vS]"; diff -rq "$G/devops/$s" "$SRC/skills/$s" | grep -c "^Only in $SRC"
+   done
+   ```
+   同一台机会同时出现「全局比套件**超前**」（全局改过、没回灌套件，如 deploy 技能多出整节 §2.1）与「全局**落后**」（套件加了 `references/`、改了 SKILL.md，如 project-workflow）。按「全局一定旧」的假设报结论，会漏掉前一类，并在下次全局同步时用套件旧版覆盖掉全局的新内容 —— 处置是先把全局独有的内容**回灌套件**再谈同步。套件有、全局没有的技能（`agent-bridge`/`autonomous-delivery`/`cross-language`）按「资产只进项目」属预期，不算缺失。
+
 ## 执行步骤
 
 > **一条命令版（推荐）**：`bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目根> [--prune]`（本技能自带，已把下面 1-6 步连同三处硬化逻辑写完：备份 → 摘出项目独有 CHANGELOG 行 → tar 镜像 → `--prune` 删陈旧文件 → 单文件覆盖 → 独有行追加回 → 两列指标校验）。多个项目时 `for p in <项目...>; do bash skills/hermes-workflow-update/scripts/deploy-one-project.sh "$p" --prune; done`。手工步骤如下（想逐步确认时用）。
@@ -85,7 +118,7 @@ metadata:
    > 为什么不用清空重建：`rm -rf "PROJ/.hermes/<目录>"` 会被 Hermes 安全层判为破坏性操作并**阻塞等用户确认**（超时即视为未同意、命令不执行）；tar 管道在实测中正常放行。若用户明确要求"删源即删目标"才需要 `rm -rf`，那时用 `clarify` 先拿到同意。
 
 3b. **套件内移动/删除资产时，tar 不会替你删目标旧副本 —— 必须显式清理**。`tar -x` 只覆盖同名路径、新增新文件，**目标里源已经没有的文件一律留着**。
-   <!-- v5.0-P8 --> v5.0 实例：5 个 C 级角色移入 `通用角色库/deprecated/` 后，目标顶层还留 5 个陈旧 md，`agent-bridge.sh roles` / agent 扫描就数出 16 个（v5.0 正确值是 **10** 个 `cc-*.md`，P11 起 `frontend-developer` 也进了 deprecated），「角色库加载 N 个」断言直接假红。做法：`--prune` 模式按目录比对找 `Only in PROJ` 的文件逐个 `rm -f`（**逐个具体文件，不整目录 rm -rf，前者能过安全层后者会被拦**），如 `rm -f "PROJ/.hermes/通用角色库/<旧角色名>.md"`（deprecated/ 子目录里的副本保留，顶层同名副本删掉）；清理后数量断言才与源一致（`ls *.md | wc -l` = 10）。
+   <!-- v5.0-P8 --> v5.0 实例：5 个 C 级角色移入 `通用角色库/deprecated/` 后，目标顶层还留 5 个陈旧 md，`agent-bridge.sh roles` / agent 扫描就数出 16 个（v5.0 正确值是 **10** 个 `cc-*.md`），「角色库加载 N 个」断言直接假红。做法：`--prune` 模式按目录比对找 `Only in PROJ` 的文件逐个 `rm -f`（**逐个具体文件，不整目录 rm -rf，前者能过安全层后者会被拦**），如 `rm -f "PROJ/.hermes/通用角色库/<旧角色名>.md"`（deprecated/ 子目录里的副本保留，顶层同名副本删掉）；清理后数量断言才与源一致（`ls *.md | wc -l` = 10）。
 4. **单文件覆盖**（含去下划线重命名）：
    ```bash
    cp "SRC/Hermes_制度层.md" "PROJ/.hermes/Hermes制度层.md"
@@ -149,6 +182,8 @@ metadata:
 - **保留映射目录内的项目独有文件**：更新前先用 `diff -rq` 看过一遍（见步骤 2）；只有确认有项目独有内容时才需要迁出，且**绝不动 `.hermes/` 根下的任务卡/`tasks/`/`tools/`/`AGENTS.md`**（不在映射内）。
 - **主人格已合并**：`Hermes_主人格.md` 已从套件删除，其内容（价值观/沟通纪律/边界红线/铁律）已并入 `Hermes_制度层.md` §九，本技能不再处理主人格。
 - **项目 `.hermes/skills/` 不是技能生效源（2026-10 实测分叉）**：`config.yaml` 里 `skills.external_dirs: []`，agent 与 cron 加载的是**全局 profile 副本**（如 `~/AppData/Local/hermes/skills/devops/kanban-executor/`）。项目副本可能远新于全局（实测 hljjt 项目 kanban-executor v1.1.0 vs 全局 v1.0.0，差 362 行；project-workflow 同样落后）。**同步项目 `.hermes/` 只等于留档，运行时文本不变**——报告里必须点明这层不对称，并让用户定口径（既定约定是资产只进项目、不往全局部署）。
+- **全局心跳文件是 0 字节，别 `json.load` 它**：哨兵壳成功时只 `touch "$HERMES_HOME/logs/sentinel_state.json"` 当 mtime 心跳，文件内容为空 → `json.load` 直接 `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`。判哨兵活否读**项目侧** `<项目>/.hermes/logs/sentinel_state.json` 的 `updated_at`/`last_tick` 与 `logs/tick.log` 的 mtime，对照 `WF_POLL_SECONDS`（缺省 300s）判断是否在跳。
+- **`$HERMES_HOME/scripts/` 里只有 `kanban-watchdog.py` ≠ 哨兵断线**：`bootstrap-machine.sh` 生成的 `sentinel-<板>.sh` 壳会 `cd "<项目>/.hermes"` 后跑**项目侧** `scripts/sentinel_tick.py`，套件其余脚本（`bootstrap-machine.sh`/`dispatch-lane.sh`/`wf_common.py`/`sentinel_tick.py`…）本就不必进全局。判活标准 = `cron/jobs.json` 里该板 job 的 `script` 有对应壳 + 项目 `logs/sentinel_state.json` 在刷 + `bootstrap --check` 报「cron sentinel-<板> 已挂」，不是全局 scripts 的文件数。
 - **cron `monitor_script` 读 `HERMES_HOME/scripts/`**：项目 `.hermes/scripts/kanban-watchdog.py` 与 `~/AppData/Local/hermes/scripts/` 同名副本必须 md5 一致才算生效（`hermes cron list` 看不到脚本路径，要读 `cron/jobs.json` 的 `monitor_script` 字段）。另 cron 的 `prompt` 是内联文本、不含指纹信号全集，套件新增信号（如 v4.5.3 的 `BRIDGE_LANE_DONE`）不会自动进巡检口径，需单独更新 cron。
 - **`CHANGELOG.md` 常被项目追加本地记录**：映射表写「覆盖」但**直接 `cp` 会丢项目记录**。判定方式用**行集合差**，不要用区间 diff（新版在头部插入两节，区间 diff 会误报几十行差异）：
   ```bash

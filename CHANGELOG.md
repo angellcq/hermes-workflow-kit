@@ -4,6 +4,16 @@
 
 ---
 
+## v5.0-P11.3（2026-11-24）— 运行时全局件双向收敛：update 1.5.0/部署 2.0.2 回灌套件
+
+**背景**：jt-dream-database 例行「检查全流程是否最新」时发现项目 `.hermes/` 镜像与套件已逐字节一致（v5.0-P11.2、c13eee9、bootstrap `OK=13`），但**运行时全局副本**（`$HERMES_HOME/skills/devops/*`）三个技能分叉，且是**双向**的：`hermes-workflow-update` 全局 1.5.0 超前套件 1.4.0（多出「只读核查是否最新」整节 + 0 字节心跳/全局 scripts 计数两条坑）、`hermes-workflow-deploy` 全局 2.0.2 超前套件 2.0.1（多出 §2.1 补板哨兵 + 角色数改通用写法）、`project-workflow` 全局 1.0.0 落后套件 1.0.1（缺 `references/`）。
+
+- **回灌**：`skills/hermes-workflow-update/SKILL.md` 取全局 1.5.0 为底，修正三处陈旧口径（`cc-*.md` 11 → **10**）后升 **1.5.1**；`skills/hermes-workflow-deploy/SKILL.md` 取全局 2.0.2（角色数改 `角色=N 废弃=M`，不再写死 11/5）。
+- **自指断链修正**：`skills/hermes-workflow-deploy/SKILL.md` 升 **2.0.3** —— 全局 2.0.2 带进的那条「不要裸写相对 $HERMES_HOME 的路径」自身就裸写了该路径，`check-references.py` 报 L131 行断链；改成不带字面路径的表述后引用完整性全绿。
+- **下发**：`deploy-one-project.sh` 用套件版（带 `config/wf.env` 保护 + `-x __pycache__/*.pyc` 排除，全局副本是 10-23 的旧版，`--prune` 会误删 `wf.env`）；`project-workflow` 1.0.1 + `references/web-admin-restructure-impact-checklist.md` 覆盖全局 1.0.0。
+- **教训**：只按「全局一定旧」的假设同步，会用套件旧版覆盖掉全局独有的整节内容；顺序必须是「先比文件清单 → 全局独有内容回灌套件 → 再单向下发」。
+- 双向备份落在 `$TMPDIR/sync-P11.3/`（六个目录：update/deploy/project-workflow 各全局与套件版）。
+
 ## v5.0-P11.2（2026-11-23）— bootstrap 的 watchdog md5 假报警：反斜杠路径比对修正
 
 **背景（真机收口时发现）**：`bootstrap-machine.sh --check` 在全局 watchdog 与仓库副本**已同字节**时仍报
