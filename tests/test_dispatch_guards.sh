@@ -10,7 +10,8 @@
 #   B2 claim 后非 running    → 退出码 3（模拟父卡未完成：用父卡未 done 的子卡）
 #   B3 工人产出（假执行器 commit）→ 退出码 0，卡 done，摘要含 produced
 #   B4 工人零产出（exit 0 不改文件）→ 退出码 1，卡 blocked，评论含两次快照对比
-#   B5 验证型卡零产出（标题含"验收"）→ 退出码 0，卡 done
+#   B5 验证型卡零产出（标题含 [只读] 校验关键词；T-KIT-P12 契约：验证型判定
+#      只匹配卡标题，正文关键词不参与）→ 退出码 0，卡 done
 #   B6 工人 exit=7           → 卡 blocked，脚本退出码 7
 #   B7 agents 目录有该角色   → 参数含 --agent 与 --permission-mode acceptEdits
 #   B8 agents 目录无该角色   → 参数不含 --agent；日志含「角色加载：跳过」；卡仍 done
@@ -212,9 +213,11 @@ else
 fi
 if echo "$B4_SHOW" | grep -q "疑似假 done"; then ok "B4 评论含假 done 警示"; else bad "B4 评论缺假 done 警示"; fi
 
-# ── B5：验证型卡零产出（标题含"验收"）→ 0，卡 done ──
-echo "── B5 验证型卡零产出：skip 收尾 done ──"
-B5=$(new_card "B5 验收类卡（验证型零产出放行）")
+# ── B5：验证型卡零产出（标题含 [只读]）→ 0，卡 done ──
+# T-KIT-P12 书写契约：card_check.py 的验证型判定只匹配卡标题，正文关键词不参与；
+# 标题关键词须取自 DEFAULT_VERIFY_KEYWORDS（验收,巡检,复核,盘点,闭环,演练,审计,只读,排查,对照实验）。
+echo "── B5 验证型卡（标题 [只读]）零产出：skip 收尾 done ──"
+B5=$(new_card "B5 只读巡检卡[只读]（验证型零产出放行）")
 OUT=$(FAKE_CLAUDE_MODE=none CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
   bash scripts/dispatch-lane.sh "$B5" backend-developer "B5 任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
 RC=$?
