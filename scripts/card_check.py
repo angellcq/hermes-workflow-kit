@@ -5,7 +5,10 @@
 
     python card_check.py snapshot <project_dir>
         → stdout 一行：<HEAD sha 或 "none">\t<工作区指纹>
-          工作区指纹 = md5("\n".join(sorted(git status --porcelain 的行)))
+          工作区指纹 = md5("\n".join(sorted(status --porcelain 的行
+                                     + 每个脏文件的内容 blob 行 "blob<sha>" )))
+          脏文件清单来自 git ls-files -m -o --exclude-standard（已删除路径
+          跳过）；内容哈希阶段失败时降级为纯状态行指纹（旧行为）。
 
     python card_check.py verdict <project_dir> <board> <task_id> <snapshot_before>
         → exit 0 = produced / exit 1 = EMPTY（零产出）/ exit 2 = skip（不适用）
@@ -80,17 +83,60 @@ def _run_git(project_dir: str, *args: str) -> tuple[int, str, str]:
         return 127, "", str(exc)
 
 
-def _fingerprint(lines: list[str]) -> str:
-    """工作区指纹：md5("\n".join(sorted(status --porcelain 的行)))。
+def _content_hashes(project_dir: str) -> list[str] | None:
+    """脏文件内容 blob 行（"blob<sha>" 列表）；取不到时返回 None（调用方降级）。
+
+    为什么必须配 ls-files 而不是 diff HEAD：实测 `git diff HEAD --name-only`
+    对纯未跟踪文件返回空，而本指纹要解决的核心场景恰恰是"未跟踪文件被改
+    内容"（`??` 状态行同样一字不变）。`git ls-files -m -o --exclude-standard`
+    一次性给出「工作区修改过的已跟踪文件 + 未跟踪文件」，实测不含已删除
+    文件；这里仍按存在性过滤兜底——hash-object 对已删除路径报
+    fatal: could not open 'x' for reading (rc=128)，删除本身会体现在状态行
+    （` D ...`），指纹照样变化，不损失检测能力。
+
+    为什么逐个 hash-object 而不用 --stdin-paths 批量：后者对任一缺失文件
+    会先输出部分结果再 fatal(rc=128)，半截输出比整体失败更危险。逐个跑
+    （_run_git 自带 60s 超时与编码兜底），任一失败即整体降级（返回 None），
+    绝不带着残缺数据 fail-open。
+    """
+    rc, out, _ = _run_git(project_dir, "ls-files", "-m", "-o", "--exclude-standard", "-z")
+    if rc != 0:
+        return None
+    hashes: list[str] = []
+    for path in out.split("\0"):
+        if not path:
+            continue
+        if not os.path.isfile(os.path.join(project_dir, path)):
+            continue
+        rc_h, out_h, _ = _run_git(project_dir, "hash-object", "--", path)
+        if rc_h != 0:
+            return None
+        hashes.append("blob" + out_h.strip())
+    return hashes
+
+
+def _fingerprint(project_dir: str, lines: list[str]) -> tuple[str, bool]:
+    """工作区指纹：md5("\n".join(sorted(status 行 + 内容 blob 行)))。
 
     【硬约束 2 的落点】指纹算法只有这一份，snapshot 与 verdict 都走这里。
     porcelain 行内的 \r（Windows git 可能输出 CRLF）统一剥掉后再 join，
     保证同一次快照无论 bash 如何传递（echo/命令替换会碰行尾），
     Python 侧看到的都是规范的 LF 分隔序列。
+
+    内容维度（T-KIT-D2-CARDCHECK-FP）：纯状态行指纹对「本来就是 ?? / M
+    的文件被再改一次内容」完全盲——状态行一字不变 ⇒ 指纹不变 ⇒ 真干活
+    的卡被判 EMPTY（真机事故：T-GZWHEADER-DEV-1-R2 返修卡只改两行断言
+    被判零产出）。所以指纹掺入每个脏文件的内容 blob hash。内容哈希阶段
+    失败时降级为纯状态行（旧行为）并返回 degraded=True，交由 verdict 在
+    说明文本里留痕；绝不能因哈希失败就判 produced（fail-open）。
     """
     cleaned = [ln.rstrip("\r\n") for ln in lines if ln.strip()]
+    blob_lines = _content_hashes(project_dir)
+    degraded = blob_lines is None
+    if blob_lines:
+        cleaned = cleaned + blob_lines
     joined = "\n".join(sorted(cleaned))
-    return hashlib.md5(joined.encode("utf-8")).hexdigest()
+    return hashlib.md5(joined.encode("utf-8")).hexdigest(), degraded
 
 
 def cmd_snapshot(project_dir: str) -> int:
@@ -104,8 +150,10 @@ def cmd_snapshot(project_dir: str) -> int:
     if rc_p != 0:
         fp = "none"
     else:
-        # splitlines 会把 CRLF 一起断行；_fingerprint 内部再剥 \r 兜底
-        fp = _fingerprint(out_p.splitlines())
+        # splitlines 会把 CRLF 一起断行；_fingerprint 内部再剥 \r 兜底。
+        # 快照行格式不变（bash 侧原样透传 "<HEAD>\t<指纹>"），降级信息
+        # 无法进快照行，由 verdict 侧留痕。
+        fp, _degraded = _fingerprint(project_dir, out_p.splitlines())
 
     print(f"{head}\t{fp}")
     return EXIT_PRODUCED
@@ -177,10 +225,18 @@ def cmd_verdict(project_dir: str, board: str, task_id: str, snapshot_before: str
     head_after = out_head.strip() if rc_head == 0 else "none"
 
     rc_fp, out_fp, _ = _run_git(project_dir, "status", "--porcelain")
-    fp_after = _fingerprint(out_fp.splitlines()) if rc_fp == 0 else "none"
+    fp_after = "none"
+    fp_degraded = False
+    if rc_fp == 0:
+        fp_after, fp_degraded = _fingerprint(project_dir, out_fp.splitlines())
 
     head_changed = (head_before != head_after)
     fp_changed = (fp_before != fp_after)
+
+    # 内容哈希阶段失败（ls-files / 任一 hash-object 挂了）→ 指纹降级为纯
+    # 状态行。这不影响 produced 判定方向（HEAD/状态行变化仍照常判 produced），
+    # 但说明文本必须带降级提示留痕，不许静默降级。
+    degraded_note = "（注意：内容哈希阶段失败，本次指纹降级为仅状态行）" if fp_degraded else ""
 
     # ---- 判定顺序 3/4：HEAD 或工作区指纹变化 → produced ----
     # 顺序 3（HEAD）先于 4（工作区）：提交是更强信号；只改文件未提交也要算
@@ -192,7 +248,7 @@ def cmd_verdict(project_dir: str, board: str, task_id: str, snapshot_before: str
             parts.append(f"HEAD {head_before} → {head_after}")
         if fp_changed:
             parts.append(f"工作区指纹 {fp_before} → {fp_after}")
-        print(f"produced: {'；'.join(parts)}")
+        print(f"produced: {'；'.join(parts)}{degraded_note}")
         return EXIT_PRODUCED
 
     # ---- 判定顺序 5：卡标题命中验证型关键词 → skip ----
@@ -207,11 +263,11 @@ def cmd_verdict(project_dir: str, board: str, task_id: str, snapshot_before: str
     # 取不到标题有两种可能：看板命令挂了 / 解析格式漂移。这时没法证明它
     # 是验证型卡，宁可按零产出处理（fail-closed），也不能放过假 done。
     if not title:
-        print("EMPTY：取不到卡内容，按有风险处理（零产出 + 无法确认是否验证型）")
+        print("EMPTY：取不到卡内容，按有风险处理（零产出 + 无法确认是否验证型）" + degraded_note)
         return EXIT_EMPTY
 
     # ---- 判定顺序 7：其余 → EMPTY ----
-    print(f"EMPTY：HEAD 与工作区均无变化，判定零产出（卡标题：{title}）")
+    print(f"EMPTY：HEAD 与工作区均无变化，判定零产出（卡标题：{title}）{degraded_note}")
     return EXIT_EMPTY
 
 

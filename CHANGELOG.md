@@ -4,6 +4,29 @@
 
 ---
 
+## v5.0-P13（2026-11-29）— 产出指纹补内容维度：脏文件改内容不再漏检
+
+**背景（真机事故）**：T-GZWHEADER-DEV-1-R2 返修卡，工人只改了两行断言，卡被判定器判成
+零产出 block。根因：`scripts/card_check.py` 的 `_fingerprint()` 只对 `git status --porcelain`
+的**状态行**取 md5，不含文件内容——「本来就是未跟踪 `??` 的新文件被工人改了内容」「本来就是
+`M` 的脏文件被工人再改一次」两种情况下状态行一字不变 ⇒ 指纹不变 ⇒ 判 EMPTY，真干活的卡被
+误杀。
+
+- **修法**：指纹改为 `md5(sorted(status 行 + "blob<sha>" 内容行))`。脏文件清单来自
+  `git ls-files -m -o --exclude-standard -z`（实测 `git diff HEAD` 对纯未跟踪文件返回空，
+  不能用）；已删除路径跳过（`git hash-object` 对缺失文件 rc=128，删除本身由状态行 ` D` 覆盖）；
+  逐个 `git hash-object`（不用 `--stdin-paths`：任一文件缺失会先吐半截结果再 fatal）。
+- **失败兜底不 fail-open**：`ls-files` 或任一 `hash-object` 失败时，指纹退化为纯状态行
+  （旧行为），verdict 说明文本带一句降级提示；`git` 完全不可用维持 `none` 语义。判定顺序、
+  退出码语义、snapshot/verdict 单一指纹实现契约（硬约束 2）一律不变。
+- **测试覆盖**：`tests/test_dispatch_guards.sh` 新增 **B4b**（派单前造未跟踪脏文件，
+  假执行器新增 `dirty` 模式只改其内容）——修前实测失败（RC=1 + 卡 blocked，指纹盲区复现），
+  修后通过（RC=0 + done + produced）。另新建 `tests/test_card_check.py` 单元覆盖
+  未跟踪改内容 / 脏文件再改 / 删除不炸 / 无改动稳定 / 非 git 目录降级 五种场景。
+- 不改 `scripts/dispatch-lane.sh`（与各项目副本已实质漂移，同步由 Hermes 统一做）。
+
+---
+
 ## v5.0-P12（2026-11-28）— 任务卡书写契约：验证型卡的校验关键词必须进标题
 
 **背景（真机现象）**：只读/验证型卡若标题不含校验关键词（如《XX 任务卡书写契约修补》），正文里写满

@@ -10,6 +10,8 @@
 #   B2 claim 后非 running    → 退出码 3（模拟父卡未完成：用父卡未 done 的子卡）
 #   B3 工人产出（假执行器 commit）→ 退出码 0，卡 done，摘要含 produced
 #   B4 工人零产出（exit 0 不改文件）→ 退出码 1，卡 blocked，评论含两次快照对比
+#   B4b 本来就是 ?? 的脏文件被改内容（状态行不变，T-KIT-D2-CARDCHECK-FP）
+#      → 指纹须含 ls-files 内容 blob hash，检出产出：退出码 0，卡 done，含 produced
 #   B5 验证型卡零产出（标题含 [只读] 校验关键词；T-KIT-P12 契约：验证型判定
 #      只匹配卡标题，正文关键词不参与）→ 退出码 0，卡 done
 #   B6 工人 exit=7           → 卡 blocked，脚本退出码 7
@@ -83,6 +85,11 @@ cat > "$FAKE_CLAUDE" <<'FAKEEOF'
 #     "nothing to commit"，HEAD 不变，产出校验正确判 EMPTY——
 #     第一次实测 B3 就因此误败（这不是守卫的错，是替身没产出）。
 #   fail7   = exit 7（worker 崩溃）
+#   dirty   = 只把 $FAKE_CLAUDE_REPO/pre-untracked.txt 的内容改成 v2：
+#     不 add、不 commit、不新建文件。用于 B4b——文件本来就是未跟踪 ??，
+#     改内容后 status --porcelain 状态行一字不变，专测指纹的内容盲区。
+#     （commit 模式会 add -A，把脏文件一起提交成 HEAD 变化，就没法
+#     证明「状态行不变」这个盲区了。）
 # FAKE_CLAUDE_REPO 必须已是原生 Windows 形态（C:/...），见文件头路径陷阱说明
 set -u
 echo "ARGS: $*" >> "${FAKE_CLAUDE_CALLS:?FAKE_CLAUDE_CALLS 未设置}"
@@ -91,6 +98,9 @@ case "${FAKE_CLAUDE_MODE:-none}" in
     echo "fake worker output $(date +%s%N)" > "${FAKE_CLAUDE_REPO:?}/worker-output.txt"
     git -C "${FAKE_CLAUDE_REPO:?}" add -A
     git -C "${FAKE_CLAUDE_REPO:?}" -c user.name=fake -c user.email=fake@t commit -m "fake worker output" >/dev/null 2>&1
+    exit 0 ;;
+  dirty)
+    echo v2 > "${FAKE_CLAUDE_REPO:?}/pre-untracked.txt"
     exit 0 ;;
   fail7) exit 7 ;;
   *)     exit 0 ;;
@@ -212,6 +222,25 @@ else
   bad "B4 评论缺快照对比：$(echo "$B4_SHOW" | grep -A3 Comments || echo '(无评论段)')"
 fi
 if echo "$B4_SHOW" | grep -q "疑似假 done"; then ok "B4 评论含假 done 警示"; else bad "B4 评论缺假 done 警示"; fi
+
+# ── B4b：未跟踪文件被改内容（状态行不变）→ 指纹须含内容 blob hash ──
+# 真机事故（T-GZWHEADER-DEV-1-R2 返修卡）：工人只改了本来就 ?? 的文件的内容，
+# status --porcelain 状态行一字不变 ⇒ 旧指纹（纯状态行 md5）不变 ⇒ 判 EMPTY
+# ⇒ 真干活的卡被 block。本分支派单前先造脏文件 pre-untracked.txt（不 add），
+# 假执行器 dirty 模式只改它的内容 v1→v2；修好的指纹必须检出这次产出。
+echo "── B4b 未跟踪文件改内容（状态行不变）：指纹内容盲区 ──"
+echo v1 > "$TMP/repo/pre-untracked.txt"
+: > "$CALL_LOG"
+B4b=$(new_card "B4b 脏文件内容盲区")
+OUT=$(FAKE_CLAUDE_MODE=dirty CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  bash scripts/dispatch-lane.sh "$B4b" backend-developer "B4b 任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
+RC=$?
+B4b_SHOW=$(card_show "$B4b")
+if [[ "$RC" -eq 0 ]]; then ok "B4b 退出码 0（实际 $RC）"; else bad "B4b 退出码期望 0，实际 $RC；输出：$OUT"; fi
+if echo "$B4b_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B4b 卡 done"; else bad "B4b 卡状态异常：$(echo "$B4b_SHOW" | head -3)"; fi
+if echo "$B4b_SHOW" | grep -q "produced"; then ok "B4b 摘要/评论含 produced"; else bad "B4b 摘要缺 produced（指纹未检出内容变化）：$(echo "$B4b_SHOW" | head -8)"; fi
+# 清场：脏文件删掉（未跟踪文件直接 rm 不留状态行），不影响后续分支的仓库基线
+rm -f "$TMP/repo/pre-untracked.txt"
 
 # ── B5：验证型卡零产出（标题含 [只读]）→ 0，卡 done ──
 # T-KIT-P12 书写契约：card_check.py 的验证型判定只匹配卡标题，正文关键词不参与；
