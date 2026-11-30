@@ -10,6 +10,38 @@
 
 - `skills/hermes-workflow-update/SKILL.md` 升 **1.5.2**，坑区补一条：跑测试套件要后台跑并轮询日志；重跑前 `hermes kanban boards rm kit-p2-selftest-guards --delete`（默认 rm 只归档、卡片仍在，会毒化下一轮）；判断真假红只看 `═══ 结果：N 通过 / M 失败 ═══` 尾行，不要拿 grep 退出码当结论。
 - 实测基线（本机，i7-10850H）：派单守卫 42 通过 / 0 失败（含 P13 新增 B4b）约 10 分钟；`test_card_check.py` 5/5；bootstrap 12、verify-deploy 13、deploy-prune 4 全通过。
+---
+
+## v5.0-P14（2026-11-30，续）— 部署镜像的 CHANGELOG 保真：局部段不再被旧措辞污染
+
+**背景（真机事故）**：7 个项目批量更新到套件最新版后，每个项目 `CHANGELOG.md` 尾部都被追加了 5 行
+**套件自己的历史措辞**（如「（v5.0 五角色入 deprecated/…」「真机实测（hljjt 板）：9 通过 / 0 失败」），
+7 个项目这 5 行 md5 完全相同 —— 说明它们不是项目记录，而是 `deploy-one-project.sh` 步骤 1 的误判：
+旧实现用 `comm -13 <(sort -u SRC/CHANGELOG.md) <(sort -u PROJ/.hermes/CHANGELOG.md)` 只按**行集合**比，
+套件侧被改写过（措辞更新、行被删）的旧行不在新文件里 ⇒ 被当成「项目独有行」追加回去。
+
+- **第二个缺陷（幂等性）**：上次部署自己追加的「## 项目局部记录（部署时保留）」段，下一轮会被再算一遍
+  —— 实测连跑两次同一项目，段标题从 1 个变 2 个、条目层层叠加。
+- **修法**：先 `awk` 按段标题把旧局部段与套件正文切开；再取套件 CHANGELOG 的**全部历史行**
+  （`git -C "$SRC_N" log -p --format= -- CHANGELOG.md | sed -n 's/^[+-]//p' | sort -u`）做并集；
+  最后 `comm -23 <正文+旧局部段行集合> <(cat SRC/CHANGELOG.md HIST | sort -u)` 才算真项目独有行。
+  这样「套件写过又删掉的行」被历史集合吸收，只有真正项目自写的行会被保留，且只保留一次。
+- **路径坑**：`git -C` 是原生程序，收不到 MSYS 形态的 `/d/...`（本机 path 转换关闭）——必须先
+  `cygpath -m`（退化时用 `wf_common.native_path`）转成 `D:/...`，否则取不到历史行、过滤静默失效。
+- **测试覆盖**：新增 `tests/test_deploy_changelog.sh`（C1 套件历史旧措辞不追加 / C2 真项目独有行保留且
+  仅 1 次 / C3 连跑两次段标题仍为 1 / C4 最终内容=套件正文+1 行项目记录），已注册进
+  `tests/run_tests.sh` 第 [11/11] 场景块。修复后重跑 7 个项目部署：项目独有行 = 0、
+  `CHANGELOG.md` md5 与套件源全部一致、局部段数 0。
+- **测试隔离修正**：`tests/test_dispatch_guards.sh` 的临时目录由固定 `$ROOT/.test-tmp/guards` 改为
+  `mktemp -d` 每轮唯一。固定路径下「上一轮被杀的残留 dispatch-lane」会继续往同一份
+  `fake-claude.calls` 追加，B11「claude 未被误调（车道隔离）」读到别的卡的
+  `--agent cc-backend-developer` 记录而假红（实测：全量跑 40 通过 / 2 失败，单跑 42/0；
+  改后全量稳定）。cleanup 同步改为整棵删除本轮 TMP 并顺手清旧固定路径残留。
+- **V1 在项目级部署必然 FAIL 的缺口**：`scripts/verify-deploy.sh` 的 V1「仓库自检」直接跑
+  `$REPO_ROOT/tests/run_tests.sh`，而 `tests/` 按设计不随项目部署 ⇒ 每个项目跑验收都固定
+  「1 通过 / 9 失败」（rc=127），把真实缺口全部淹没。修法：文件不存在即 SKIP（与
+  `--skip-repo-tests`、`RUN_TESTS_ACTIVE` 同语义）。`tests/test_verify_deploy.sh` 新增 T14 卡住该行为
+  （14 通过）。实测 hljjt 项目验收 V1 由 ✗ 变 ○ SKIP。
 
 ---
 

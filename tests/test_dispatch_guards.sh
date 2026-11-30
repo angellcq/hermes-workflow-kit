@@ -43,9 +43,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 TEST_BOARD="kit-p2-selftest-guards"
-TMP="$ROOT/.test-tmp/guards"
+# 临时目录必须每次唯一：固定路径 .test-tmp/guards 会让「上一轮被杀但残留的
+# dispatch-lane」继续往同一份 fake-claude.calls 追加，B11 的
+# 「claude 未被误调」断言就会读到别的卡（实测：--agent cc-backend-developer）残留行
+# 而假红。并发跑两份测试时同理。
+mkdir -p "$ROOT/.test-tmp"
+TMP="$(mktemp -d "$ROOT/.test-tmp/guards.XXXXXX")"
 CALL_LOG="$TMP/fake-claude.calls"
-mkdir -p "$TMP"
 
 PASS=0; FAIL=0
 ok()  { echo "  ✓ $1"; PASS=$((PASS+1)); }
@@ -152,8 +156,9 @@ setup_env() {
 cleanup_env() {
   # 归档并删除测试板（board rm 是归档式删除，不污染任何正式板）
   hermes kanban boards rm "$TEST_BOARD" >/dev/null 2>&1 || true
-  rm -rf "$TMP/repo" "$FAKE_CLAUDE" "$FAKE_CODEX" "$CALL_LOG" "$CODEX_CALL_LOG" "$CODEX_STDIN_LOG" "$TMP/b11.log"
-  rmdir "$TMP" 2>/dev/null || true
+  # TMP 是 mktemp -d 建的本轮私有目录，整棵删；再顺手清掉旧版固定路径残留
+  rm -rf "$TMP"
+  rm -rf "$ROOT/.test-tmp/guards"
   rmdir "$ROOT/.test-tmp" 2>/dev/null || true
 }
 trap cleanup_env EXIT

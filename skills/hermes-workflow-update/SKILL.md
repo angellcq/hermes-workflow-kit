@@ -185,11 +185,13 @@ metadata:
 - **全局心跳文件是 0 字节，别 `json.load` 它**：哨兵壳成功时只 `touch "$HERMES_HOME/logs/sentinel_state.json"` 当 mtime 心跳，文件内容为空 → `json.load` 直接 `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`。判哨兵活否读**项目侧** `<项目>/.hermes/logs/sentinel_state.json` 的 `updated_at`/`last_tick` 与 `logs/tick.log` 的 mtime，对照 `WF_POLL_SECONDS`（缺省 300s）判断是否在跳。
 - **`$HERMES_HOME/scripts/` 里只有 `kanban-watchdog.py` ≠ 哨兵断线**：`bootstrap-machine.sh` 生成的 `sentinel-<板>.sh` 壳会 `cd "<项目>/.hermes"` 后跑**项目侧** `scripts/sentinel_tick.py`，套件其余脚本（`bootstrap-machine.sh`/`dispatch-lane.sh`/`wf_common.py`/`sentinel_tick.py`…）本就不必进全局。判活标准 = `cron/jobs.json` 里该板 job 的 `script` 有对应壳 + 项目 `logs/sentinel_state.json` 在刷 + `bootstrap --check` 报「cron sentinel-<板> 已挂」，不是全局 scripts 的文件数。
 - **cron `monitor_script` 读 `HERMES_HOME/scripts/`**：项目 `.hermes/scripts/kanban-watchdog.py` 与 `~/AppData/Local/hermes/scripts/` 同名副本必须 md5 一致才算生效（`hermes cron list` 看不到脚本路径，要读 `cron/jobs.json` 的 `monitor_script` 字段）。另 cron 的 `prompt` 是内联文本、不含指纹信号全集，套件新增信号（如 v4.5.3 的 `BRIDGE_LANE_DONE`）不会自动进巡检口径，需单独更新 cron。
-- **`CHANGELOG.md` 常被项目追加本地记录**：映射表写「覆盖」但**直接 `cp` 会丢项目记录**。判定方式用**行集合差**，不要用区间 diff（新版在头部插入两节，区间 diff 会误报几十行差异）：
+- **`CHANGELOG.md` 常被项目追加本地记录**：映射表写「覆盖」但**直接 `cp` 会丢项目记录**。判定方式用**行集合差**，不要用区间 diff（新版在头部插入两节，区间 diff 会误报几十行差异）。⚠ 纯 `comm -13` 有两个实测误判（v5.0 部署 6 项目时各被灌进 5 行垃圾、每部署一次多叠一层段标题）：
+  1. **套件改写过的旧措辞**不在新文件里 → 被当成"项目独有行"搬到末尾。必须再减掉套件 CHANGELOG 的**历史行**（`git -C "$SRC" log -p --format= -- CHANGELOG.md | sed -n 's/^[+-]//p'`）。
+  2. **上次部署自己追加的 `## 项目局部记录（部署时保留）` 段**会被再算一遍。比较前先 `awk` 把该段从正文摘出来（`/^## 项目局部记录（部署时保留）$/{f=1;next} f`），比较后再并回去。
   ```bash
-  comm -13 <(sort -u "$SRC/CHANGELOG.md") <(sort -u "$PROJ/.hermes/CHANGELOG.md")   # 项目独有行
+  comm -23 <项目正文+旧局部段 的行集合> <(cat "$SRC/CHANGELOG.md" "$HIST" | sort -u)   # 真项目独有行
   ```
-  有独有行时：覆盖前先存下来，覆盖后追加回文件末尾（加一行 `## 项目局部记录（部署时保留）` 小标题，避免被误读成套件条目），并按行集合复验「项目独有行数」与存储前一致。
+  有独有行时：覆盖后追加回文件末尾（加一行 `## 项目局部记录（部署时保留）` 小标题，避免被误读成套件条目），并按行集合复验行数与存储前一致。回归测试：`tests/test_deploy_changelog.sh`（C1–C4）。
 - **盘符写错会让 tar 静默失败/建空目录**：本机同时存在 `D:/kkgit.yyrd.com/...` 与一个旧的 `F:/kkgit.yyrd.com/...`，路径写错时 tar 报错被 `2>/dev/null` 吞掉或建出空目录，要到校验阶段（`find ... | wc -l` = 0）才暴露。规矩：脚本第一步 `test -d "$PROJ/.hermes" || exit 2`，并在报告里写清实际部署的项目路径。
 - **下划线映射**：套件 `Hermes_制度层.md` 项目里去下划线，因项目已有此命名且 AGENTS.md §7 引用 `.hermes/Hermes制度层.md`。若用户改 GitHub 统一命名，需同步改此处映射与 AGENTS.md §7 引用。
 - **多项目批量更新**：一次更多个项目时，逐项目备份（`tar --force-local -czf`）→ tar 管道镜像 → 逐项目 `diff -rq` 校验 → 汇总表输出。校验通过标准：映射内文件与源**逐字节一致**、文件数只增不减（增 = 新能力，如 v4.5 引入的 `scripts/kanban-watchdog.py` 与 kanban-executor 下的看板机制说明书）。

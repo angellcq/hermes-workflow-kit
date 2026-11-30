@@ -6,3 +6,5 @@ __pycache__/
 .hyperion/
 # 个人笔记草稿
 IDEA.md
+# 项目侧工作流部署产物（任务卡/看板镜像，与 7 个项目 .gitignore 的 /.hermes/ 同义）
+.hermes/

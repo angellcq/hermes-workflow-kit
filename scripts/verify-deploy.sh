@@ -155,6 +155,14 @@ v1() {
     skip "V1 仓库自检（--skip-repo-tests 已指定）"
     return 0
   fi
+  # 项目级部署里没有 tests/（deploy-one-project.sh 只镜像 Hermes模板库、skills、config、
+  # scripts、通用角色库 五个目录，tests/ 按设计不部署）。
+  # 旧实现照跑 `bash <repo>/tests/run_tests.sh` → rc=127「文件不存在」→ V1 必然 FAIL，
+  # 于是任何项目跑验收都是「1 通过 / 9 失败」。仓库自检只在套件根成立，缺文件即 SKIP。
+  if [[ ! -f "$REPO_ROOT/tests/run_tests.sh" ]]; then
+    skip "V1 仓库自检（本目录无 tests/run_tests.sh——项目级部署不随附 tests/，套件根才有）"
+    return 0
+  fi
   local out rc failn
   out="$(bash "$REPO_ROOT/tests/run_tests.sh" 2>&1)"
   rc=$?

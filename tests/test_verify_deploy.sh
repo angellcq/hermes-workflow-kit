@@ -10,7 +10,7 @@
 #     - 所有动态调用都不传 --smoke（V11 不触发）
 #     - V10/V11 靠 T9/T11/T12 的静态断言卡住接线
 #
-# 13 条断言（T1..T13）：
+# 14 条断言（T1..T14）：
 #   T1  完整 fixture + --skip-repo-tests + --skip-watchdog（不传 --smoke）→ rc=0
 #       且输出含 `0 失败`、两条 SKIP（V1、V10）
 #   T2  缺 wf.env → V6 FAIL 且 rc=1
@@ -322,6 +322,25 @@ if [[ -z "$T13_LOST" ]]; then
 else
   bad "卡 ID 正则断言失守：$T13_LOST"
 fi
+
+# ── T14：项目级部署（无 tests/run_tests.sh）→ V1 必须 SKIP 而不是 rc=127 FAIL ──
+# 为什么卡这条：deploy-one-project.sh 的镜像清单只有 Hermes模板库/skills/config/
+# scripts/通用角色库，tests/ 按设计不部署；旧版 V1 无脑 `bash $REPO_ROOT/tests/run_tests.sh`
+# → rc=127「文件不存在」，于是每个项目跑验收都固定「1 通过 / 9 失败」，把真实缺口淹没。
+echo "══ T14 项目级部署 V1 缺文件自动 SKIP ══"
+N_REPO="$TMPD/norepo"
+mkdir -p "$N_REPO/scripts"
+cp "$SCRIPT" "$N_REPO/scripts/verify-deploy.sh"
+T14_OUT=$(env "HERMES_HOME=$FAKE_HH" "HERMES_BIN=$TMPD/fakebin/hermes" \
+  "CC_AGENTS_DIR=$TMP/agents" "PATH=$TMPD/fakebin:$PATH" \
+  bash "$N_REPO/scripts/verify-deploy.sh" --project "$PROJ" --board "$BOARD" --skip-watchdog 2>&1)
+if echo "$T14_OUT" | grep -q 'V1.*SKIP'; then
+  ok "无 tests/run_tests.sh → V1 标 SKIP（不再是 rc=127 FAIL）"
+else
+  echo "$T14_OUT" | grep -E 'V1' | head -2
+  bad "项目级部署下 V1 未 SKIP"
+fi
+rm -rf "$N_REPO"
 
 echo ""
 echo "═══ 结果：$PASS 通过 ═══"

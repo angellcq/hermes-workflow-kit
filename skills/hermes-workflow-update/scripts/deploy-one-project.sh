@@ -35,10 +35,30 @@ BAK="$WORK/$NAME-hermes.tgz"
 tar --force-local -czf "$BAK" -C "$PROJ" .hermes && echo "[$NAME] 备份 → $BAK"
 
 # 1) 项目 CHANGELOG 独有行（按行集合比，不按区间 —— 新版插入会让区间 diff 全错位）
+#    两个坑都已硬化：
+#    a. 上次部署自己追加的「项目局部记录」段不能当项目独有行再算一遍（否则每部署一次多一层）
+#    b. 套件 CHANGELOG 被改写过的**旧措辞**也不能算项目独有行（按行集合比时旧行不在新文件里，
+#       会被误判成项目记录搬运到末尾 —— 实测 6 个项目各被灌进 5 行陈旧套件措辞）
 CHANGELOG_EXTRA="$WORK/changelog-extra.txt"
-: > "$CHANGELOG_EXTRA"
+CHANGELOG_PREV="$WORK/changelog-prev-local.txt"
+: > "$CHANGELOG_EXTRA"; : > "$CHANGELOG_PREV"
 if [[ -f "$PROJ/.hermes/CHANGELOG.md" && -f "$SRC/CHANGELOG.md" ]]; then
-  comm -13 <(sort -u "$SRC/CHANGELOG.md") <(sort -u "$PROJ/.hermes/CHANGELOG.md") > "$CHANGELOG_EXTRA"
+  # a) 摘出上次部署保留的局部段（标题之后全部），正文里去掉该段再比较
+  awk '/^## 项目局部记录（部署时保留）$/{f=1;next} f' "$PROJ/.hermes/CHANGELOG.md" > "$CHANGELOG_PREV"
+  awk '/^## 项目局部记录（部署时保留）$/{f=1} !f' "$PROJ/.hermes/CHANGELOG.md" > "$WORK/proj-changelog-body.md"
+  # b) 套件 CHANGELOG 历史上出现过的行（含被改写的旧措辞）——这些是套件自己的历史，不是项目记录
+  HIST="$WORK/kit-changelog-history.txt"
+  # 原生 git 收不到 MSYS 风格 /d/... 路径（本机 path 转换关闭）
+  SRC_N="$(cygpath -m "$SRC" 2>/dev/null || echo "$SRC")"
+  if git -C "$SRC_N" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$SRC_N" log -p --format= -- CHANGELOG.md 2>/dev/null | sed -n 's/^[+-]//p' | sort -u > "$HIST"
+  else
+    : > "$HIST"
+  fi
+  { cat "$WORK/proj-changelog-body.md"; cat "$CHANGELOG_PREV"; } \
+    | grep -vE '^[[:space:]]*$|^---$' | sort -u > "$WORK/proj-changelog-lines.txt"
+  comm -23 "$WORK/proj-changelog-lines.txt" \
+    <(cat "$SRC/CHANGELOG.md" "$HIST" | sort -u) > "$CHANGELOG_EXTRA"
   echo "[$NAME] 项目独有 CHANGELOG 行 = $(grep -c . "$CHANGELOG_EXTRA" || true)"
 fi
 
