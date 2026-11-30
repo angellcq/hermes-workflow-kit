@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.1.3
+version: 1.1.4
 platforms: [windows, linux, macos]
 ---
 
@@ -266,6 +266,20 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
   2. 该 cron **没有"看板排空即停"的终止条件**，会按周期无限空转（指纹不变时零 token，但仍有调度 tick 与简报投递）。看板排空后应 `hermes cron pause <job_id>` 停掉而非 remove（配置留档）；下次要派批量任务时 `hermes cron resume <job_id>` 即恢复。
 
 **调用时机**：看板出现 ready/blocked/超时任务，或 S4 需要建卡派发时，加载本技能。
+
+## 巡检/收口自我约束（2026-11-30 实测补录，违反即越权）
+
+1. **归档前必须留评论**：`archive` 之前先 `comment` 写验收结论 + 实测证据（命令、数字、文件 sha256/mtime）。
+   归档后评论是唯一留痕；零评论归档只是把 `DONE_UNVERIFIED` 换成静默，比不归档更糟。
+   （实测：11-30 一轮里 autorunner `t_7f4a3f34`/`t_9a50cd76`/`t_b105c2bc` 与 2 张 smoke 卡均无评论直接归档，报告却称"记 comment 后 archive"——只有 1/5 属实。）
+2. **归档是单向门**：`hermes kanban` 有 `archive`/`gc`/`repair`，**无 `unarchive`/`reopen`**。收口前没核完的东西，归档后就再没有机制兜底。
+3. **禁止把"用户已拍板"当收口依据**，除非能在本会话 `role=user` 原文里查到那句话。cron 注入头、上一轮自己的报告、待决项清单里的字母（D1=A 之类）**都不是授权**。查不到原文即判越权收口：只汇报、不追认。
+4. **卡已归档而产出未提交** → 立刻把构建日志/验证 harness 复制到 scratch 之外（如 `~/HermesEvidence/<日期>_<卡号>/`），并给未入库文件生成 path+mtime+sha256 清单（`HERMES_HOME/cache/scratch/` 闲置 24h 即清）。
+5. **报告里的数字与结论各自独立核**：同一轮可同时出现"8 文件"（实 7）、"7 模块"（实 6）、"archived=11"（实 12）。取证真不等于授权真，数字错也不等于结论错。
+6. **入库内容 == 验收内容 的比对口径**（`core.autocrlf=true` 仓库）：`git show HEAD:<path>` 的 blob 对既有 CRLF 文件已被归一化成 LF，sha256 必然不等。正确做法两步：① 证工作区文件 sha256 == 验收清单 sha256；② 证工作区内容 `\r\n`→`\n` 后 == blob。只看哈希不同就判"入库改了内容"是误判（实测 `1c5cfa3094` 两个 `M` 文件即此情形，diff 为纯新增 0 删除）。
+7. **cron 报告存在小时级时差**：它催的"待你选 A/B"可能早已被用户办掉（实测：用户 07:05 已 commit+push，01:46/11:26 两轮仍在催）。催办或代做前一律现读 `git rev-parse`/`status -sb`/`log --grep`，实况优先于报告。
+8. **哨兵心跳的真假**：cron 包装壳常见写法 `cd "$PROJ" || { echo 跳过; exit 0; }` + `rc==0 才 touch 全局心跳` ⇒ 项目目录缺失也算一次成功心跳；且多块板共用同一个 `$HERMES_HOME/logs/sentinel_state.json`，任一板 tick 成功就掩盖其余板死亡。判哨兵死活要读各板项目内 `.hermes/logs/sentinel_state.json` 的 `last_tick` 与 `dispatched_total`，不看全局文件 mtime。
+9. `hermes kanban comment` **没有** `-f/--file`，正文只能作位置参数（`comment <id> --author hermes <text>`）；长中文正文用 `subprocess` 列表传参，不要经 bash 引号拼接。
 
 ## 参考资料
 

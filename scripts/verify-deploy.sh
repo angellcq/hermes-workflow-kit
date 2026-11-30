@@ -238,10 +238,17 @@ v4() {
   local v1_v v2_v
   v1_v="$(grep -m1 -E '^version:' "$(to_native "$src_md")" 2>/dev/null | awk '{print $2}' | tr -d '\r')"
   v2_v="$(grep -m1 -E '^version:' "$(to_native "$dst_md")" 2>/dev/null | awk '{print $2}' | tr -d '\r')"
-  if [[ "$m1" == "$m2" && -n "$v1_v" && "$v1_v" == "$v2_v" ]]; then
-    ok "V4 全局件一致（watchdog md5 相同，kanban-executor version=$v1_v）"
+  # 【为何再比归一化 md5 而不只比 version】套件源是 LF、$HH 下的副本常被写成 CRLF，
+  # 于是「版本号相同、内容也相同」却仍在结尾补了实测条目之外的口径差异时，只比 version
+  # 会漏判；只比裸 md5 又会因换行符差异把同一份内容判成不一致（实测 kanban-executor
+  # 1.1.4 就是 LF 与 CRLF 同内容被判 ✗）。判据：版本号相同 **且** 去掉 \r 后 md5 相同。
+  local n1 n2
+  n1="$(tr -d '\r' < "$(to_native "$src_md")" 2>/dev/null | md5sum 2>/dev/null | cut -d' ' -f1)"
+  n2="$(tr -d '\r' < "$(to_native "$dst_md")" 2>/dev/null | md5sum 2>/dev/null | cut -d' ' -f1)"
+  if [[ "$m1" == "$m2" && -n "$v1_v" && "$v1_v" == "$v2_v" && -n "$n1" && "$n1" == "$n2" ]]; then
+    ok "V4 全局件一致（watchdog md5 相同，kanban-executor version=$v1_v，内容归一化一致）"
   else
-    fail "V4 全局件不一致（watchdog md5 $([[ "$m1" == "$m2" ]] && echo 同 || echo 异)，SKILL version 仓库=${v1_v:-?} 全局=${v2_v:-?}）\
+    fail "V4 全局件不一致（watchdog md5 $([[ "$m1" == "$m2" ]] && echo 同 || echo 异)，SKILL version 仓库=${v1_v:-?} 全局=${v2_v:-?}，归一化内容 $([[ -n "$n1" && "$n1" == "$n2" ]] && echo 同 || echo 异))\
 —— 修法：cp \"$(to_native "$src_wd")\" \"$(to_native "$dst_wd")\" && mkdir -p \"$(to_native "$HH/skills/devops")\" && rm -rf \"$(to_native "$HH/skills/devops/kanban-executor")\" && cp -r \"$(to_native "$REPO_ROOT/skills/kanban-executor")\" \"$(to_native "$HH/skills/devops/kanban-executor")\""
   fi
 }

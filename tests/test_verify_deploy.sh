@@ -10,7 +10,7 @@
 #     - 所有动态调用都不传 --smoke（V11 不触发）
 #     - V10/V11 靠 T9/T11/T12 的静态断言卡住接线
 #
-# 14 条断言（T1..T14）：
+# 16 条断言（T1..T16）：
 #   T1  完整 fixture + --skip-repo-tests + --skip-watchdog（不传 --smoke）→ rc=0
 #       且输出含 `0 失败`、两条 SKIP（V1、V10）
 #   T2  缺 wf.env → V6 FAIL 且 rc=1
@@ -27,8 +27,11 @@
 #       timeout 30 "$HERMES_EXE" 调用数)，当前 8 - 1 == 7——计数式，不做逐行
 #       续行解析（旧版把续行/守卫都算成调用，误报 13 处）
 #   T12 静态：--smoke 建的是临时板——V11 里 SMOKE_BOARD 出现在 create/archive/rm 三处
-#   T13 静态：V11 抓卡 ID 正则必须是 t_[0-9a-f]{8} 且无 {16,} 残留
+#   T13 静态：V11 抓卡 ID 正则必须是 t_[0-9a-f]{8} 且无 ≥16 残留
 #             （真 ID = t_+8位hex 共 10 字符；旧正则 ≥16 抓不到，真机 FAIL，防回退）
+#   T14 项目级部署（无 tests/run_tests.sh）→ V1 标 SKIP 而非 rc=127 FAIL
+#   T15 全局 kanban-executor 副本转 CRLF（内容不变）→ V4 仍判一致（换行归一）
+#   T16 同上 fixture 再追加一行内容 → V4 必须判 ✗（防把检查做废）
 # 输出契约：═══ 结果：<N> 通过 ═══（run_tests.sh 容错注册块按此解析）
 set -uo pipefail
 
@@ -272,7 +275,7 @@ echo "══ T10 RUN_TESTS_ACTIVE 防递归 ══"
 T10_OUT=$(env "HERMES_HOME=$FAKE_HH" "HERMES_BIN=$TMPD/fakebin/hermes" \
   "CC_AGENTS_DIR=$TMP/agents" "WF_HERMES=$TMP/fakebin/hermes.bat" \
   "WF_STATE_FILE=$TMP/sentinel_state.json" "PATH=$TMPD/fakebin:$PATH" \
-  RUN_TESTS_ACTIVE=1 bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --skip-watchdog 2>&1)
+  RUN_TESTS_ACTIVE=1 bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --skip-repo-tests --skip-watchdog 2>&1)
 T10_RC=$?
 if [[ "$T10_RC" -eq 0 ]] && echo "$T10_OUT" | grep -q 'V1.*SKIP'; then
   ok "RUN_TESTS_ACTIVE=1 → V1 自动 SKIP（防递归）且 rc=0"
@@ -341,6 +344,38 @@ else
   bad "项目级部署下 V1 未 SKIP"
 fi
 rm -rf "$N_REPO"
+
+# ── T15：V4 全局 kanban-executor 换行符归一后同内容 → 不许误判不一致 ──
+# 为什么卡这条：套件源是 LF，$HH 下副本常被写成 CRLF。旧版 V4 只比 version（同版但内容
+# 已漂移也放行），加裸 md5 又反过来把「同内容不同换行」判 ✗（真机实测 1.1.4 就这样）。
+# 正确判据 = 版本号相同 且 去掉 \r 后 md5 相同。这里把 fixture 副本整份转成 CRLF 造该场景。
+echo "══ T15 V4 换行符归一（CRLF 副本内容相同不误报） ══"
+KE_DIR="$FAKE_HH/skills/devops/kanban-executor"
+if [[ -f "$KE_DIR/SKILL.md" ]]; then
+  printf '%s\n' "$(sed 's/\r$//' "$KE_DIR/SKILL.md" | sed 's/$/\r/')" > "$KE_DIR/SKILL.md"
+  T15_OUT=$(env "HERMES_HOME=$FAKE_HH" "HERMES_BIN=$TMPD/fakebin/hermes" \
+    "CC_AGENTS_DIR=$TMP/agents" "PATH=$TMPD/fakebin:$PATH" \
+    bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --skip-repo-tests --skip-watchdog 2>&1)
+  if echo "$T15_OUT" | grep -q '✓ V4' && ! echo "$T15_OUT" | grep -q '✗ V4'; then
+    ok "CRLF 副本 + 同版本同内容 → V4 判一致"
+  else
+    echo "$T15_OUT" | grep -E 'V4' | head -2
+    bad "V4 把「同内容不同换行」判成不一致"
+  fi
+  # 反证：内容真漂移（追加一行）必须仍判 ✗，别为了消假红把检查做废
+  printf '\n<!-- drift -->\n' >> "$KE_DIR/SKILL.md"
+  T15B_OUT=$(env "HERMES_HOME=$FAKE_HH" "HERMES_BIN=$TMPD/fakebin/hermes" \
+    "CC_AGENTS_DIR=$TMP/agents" "PATH=$TMPD/fakebin:$PATH" \
+    bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --skip-repo-tests --skip-watchdog 2>&1)
+  if echo "$T15B_OUT" | grep -q '✗ V4'; then
+    ok "同版本但内容漂移 → V4 仍判不一致（检查未被做废）"
+  else
+    bad "内容已漂移却放行 V4"
+  fi
+  cp -r "$ROOT/skills/kanban-executor/SKILL.md" "$KE_DIR/SKILL.md"
+else
+  bad "fixture 缺 $KE_DIR/SKILL.md"
+fi
 
 echo ""
 echo "═══ 结果：$PASS 通过 ═══"

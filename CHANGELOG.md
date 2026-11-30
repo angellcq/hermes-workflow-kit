@@ -62,6 +62,14 @@
   11→10，源在 `通用角色库/deprecated/`）、覆盖全局 watchdog 与 `$HH/skills/devops/kanban-executor`、
   为 7 个板各生成 `$HERMES_HOME/scripts/sentinel-<板>.sh` 包壳并挂 `every 5m` cron、
   新建 `ys-beichun` 与 `jt-business-partner-mcp` 两块看板。`bootstrap-machine.sh --check` 现报 `OK=13 WARN=0 FAIL=0`。
+- **V4 换行符假红修复 + 判据加严**：全局 `kanban-executor` 副本是 CRLF、套件源是 LF，同一份内容
+  却让 V4 报 ✗。只看 `version:` 又会漏判「同版号但内容漂移」。新判据 = watchdog md5 相同 **且**
+  SKILL `version:` 相同 **且** 去掉 `\r` 后的 md5 相同；`tests/test_verify_deploy.sh` 增 T15/T16
+  （CRLF 副本必须判 ✓；同版本追加内容必须判 ✗），16 通过。7 项目重跑验收因此回到 9/0。
+- **全局 `kanban-executor` 的实测补录回流套件源**：`$HH` 那份 1.1.4 里有 9 条「巡检/收口自我约束」
+  （归档必须先留评论、归档单向门、不得把「用户已拍板」当授权、证据落 scratch 外、报告数字各自独立核、
+  `core.autocrlf` 下入库内容比对口径、cron 报告小时级时差、哨兵心跳真假、`kanban comment` 无 `-f`），
+  此前只存在全局副本里；已并入 `skills/kanban-executor/SKILL.md`（1.1.3→1.1.4）后再部署到 7 个项目。
 
 ---
 
