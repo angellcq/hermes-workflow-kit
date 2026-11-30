@@ -4,6 +4,15 @@
 
 ---
 
+## v5.0-P14（2026-11-30）— update 技能补两条跑测试的坑（SKILL 1.5.2）
+
+**背景**：本次例行「检查两个项目部署是否最新」后做套件自检，全量 `tests/run_tests.sh` 前台跑两次都被工具超时打断（`hermes` CLI 单次约 10s，注释里写的 2-4s 已不符合本机）；被打断的那一轮把测试板 `kit-p2-selftest-guards` 留成 `archived`，下一轮 B5 建卡拿到那张归档卡，`claim` 报 `cannot claim ... status=archived` 假红 2 条。
+
+- `skills/hermes-workflow-update/SKILL.md` 升 **1.5.2**，坑区补一条：跑测试套件要后台跑并轮询日志；重跑前 `hermes kanban boards rm kit-p2-selftest-guards --delete`（默认 rm 只归档、卡片仍在，会毒化下一轮）；判断真假红只看 `═══ 结果：N 通过 / M 失败 ═══` 尾行，不要拿 grep 退出码当结论。
+- 实测基线（本机，i7-10850H）：派单守卫 42 通过 / 0 失败（含 P13 新增 B4b）约 10 分钟；`test_card_check.py` 5/5；bootstrap 12、verify-deploy 13、deploy-prune 4 全通过。
+
+---
+
 ## v5.0-P13（2026-11-29）— 产出指纹补内容维度：脏文件改内容不再漏检
 
 **背景（真机事故）**：T-GZWHEADER-DEV-1-R2 返修卡，工人只改了两行断言，卡被判定器判成
