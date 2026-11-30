@@ -4,6 +4,50 @@
 
 ---
 
+## v5.0-P13（2026-11-29）— 产出指纹补内容维度：脏文件改内容不再漏检
+
+**背景（真机事故）**：T-GZWHEADER-DEV-1-R2 返修卡，工人只改了两行断言，卡被判定器判成
+零产出 block。根因：`scripts/card_check.py` 的 `_fingerprint()` 只对 `git status --porcelain`
+的**状态行**取 md5，不含文件内容——「本来就是未跟踪 `??` 的新文件被工人改了内容」「本来就是
+`M` 的脏文件被工人再改一次」两种情况下状态行一字不变 ⇒ 指纹不变 ⇒ 判 EMPTY，真干活的卡被
+误杀。
+
+- **修法**：指纹改为 `md5(sorted(status 行 + "blob<sha>" 内容行))`。脏文件清单来自
+  `git ls-files -m -o --exclude-standard -z`（实测 `git diff HEAD` 对纯未跟踪文件返回空，
+  不能用）；已删除路径跳过（`git hash-object` 对缺失文件 rc=128，删除本身由状态行 ` D` 覆盖）；
+  逐个 `git hash-object`（不用 `--stdin-paths`：任一文件缺失会先吐半截结果再 fatal）。
+- **失败兜底不 fail-open**：`ls-files` 或任一 `hash-object` 失败时，指纹退化为纯状态行
+  （旧行为），verdict 说明文本带一句降级提示；`git` 完全不可用维持 `none` 语义。判定顺序、
+  退出码语义、snapshot/verdict 单一指纹实现契约（硬约束 2）一律不变。
+- **测试覆盖**：`tests/test_dispatch_guards.sh` 新增 **B4b**（派单前造未跟踪脏文件，
+  假执行器新增 `dirty` 模式只改其内容）——修前实测失败（RC=1 + 卡 blocked，指纹盲区复现），
+  修后通过（RC=0 + done + produced）。另新建 `tests/test_card_check.py` 单元覆盖
+  未跟踪改内容 / 脏文件再改 / 删除不炸 / 无改动稳定 / 非 git 目录降级 五种场景。
+- 不改 `scripts/dispatch-lane.sh`（与各项目副本已实质漂移，同步由 Hermes 统一做）。
+
+---
+
+## v5.0-P12（2026-11-28）— 任务卡书写契约：验证型卡的校验关键词必须进标题
+
+**背景（真机现象）**：只读/验证型卡若标题不含校验关键词（如《XX 任务卡书写契约修补》），正文里写满
+"验收/只读/对照实验"也无效——`scripts/card_check.py` 硬约束 1 规定验证型判定**只匹配卡标题**
+（`Task <id>: <标题>` 行），正文关键词一律不参与（修复卡正文天然含"验收/只读"，连正文一起匹配会把
+修复卡误判成验证型卡 → 放过零产出假 done）。于是这类卡零产出时按普通开发卡判 EMPTY → 卡 block：
+守卫按设计 fail-closed，行为正确，但写卡方不知规则，误以为正文写了关键词就生效。
+
+- 规则落进 `Hermes模板库/04_任务卡模板.md`（§一 末新增"验证型卡标题规则"提示块 + 标题字段指引 +
+  拆解检查表新项）：验证型/只读/巡检/验收类卡必须把校验关键词写进**标题**；关键词只认
+  `DEFAULT_VERIFY_KEYWORDS` 表（`验收,巡检,复核,盘点,闭环,演练,审计,只读,排查,对照实验`，
+  `WF_VERIFY_KEYWORDS` 可覆盖），禁止自创"只读检查""无需产出"等校验器不认的标记——写了等于没写；
+  附正反例。`[只读]` 的方括号只是书写惯例，判定是标题子串匹配，关键词两字出现即可。
+- `tests/test_dispatch_guards.sh` B5：验证型卡标题由"验收类卡"改为 `B5 只读巡检卡[只读]（验证型零产出放行）`，
+  显式对齐新契约——标题命中关键词时零产出 skip→done 的覆盖保持；B4 普通开发卡零产出仍 EMPTY→block
+  的覆盖原样保留，产出校验未放宽。
+- 不改 `scripts/card_check.py` / `scripts/dispatch-lane.sh`：判定器行为本就正确（标题匹配是防假 done
+  的硬约束），本次修补的是书写契约的文档与测试对齐。
+
+---
+
 ## v5.0-P11.3（2026-11-24）— 运行时全局件双向收敛：update 1.5.0/部署 2.0.2 回灌套件
 
 **背景**：jt-dream-database 例行「检查全流程是否最新」时发现项目 `.hermes/` 镜像与套件已逐字节一致（v5.0-P11.2、c13eee9、bootstrap `OK=13`），但**运行时全局副本**（`$HERMES_HOME/skills/devops/*`）三个技能分叉，且是**双向**的：`hermes-workflow-update` 全局 1.5.0 超前套件 1.4.0（多出「只读核查是否最新」整节 + 0 字节心跳/全局 scripts 计数两条坑）、`hermes-workflow-deploy` 全局 2.0.2 超前套件 2.0.1（多出 §2.1 补板哨兵 + 角色数改通用写法）、`project-workflow` 全局 1.0.0 落后套件 1.0.1（缺 `references/`）。
@@ -13,6 +57,8 @@
 - **下发**：`deploy-one-project.sh` 用套件版（带 `config/wf.env` 保护 + `-x __pycache__/*.pyc` 排除，全局副本是 10-23 的旧版，`--prune` 会误删 `wf.env`）；`project-workflow` 1.0.1 + `references/web-admin-restructure-impact-checklist.md` 覆盖全局 1.0.0。
 - **教训**：只按「全局一定旧」的假设同步，会用套件旧版覆盖掉全局独有的整节内容；顺序必须是「先比文件清单 → 全局独有内容回灌套件 → 再单向下发」。
 - 双向备份落在 `$TMPDIR/sync-P11.3/`（六个目录：update/deploy/project-workflow 各全局与套件版）。
+
+---
 
 ## v5.0-P11.2（2026-11-23）— bootstrap 的 watchdog md5 假报警：反斜杠路径比对修正
 
