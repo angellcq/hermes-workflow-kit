@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-update
 description: Use when 说「更新工作流」或问全流程部署是否最新。同步或只读核查 .hermes/。
-version: 1.5.2
+version: 1.5.3
 platforms: [windows]
 metadata:
   hermes:
@@ -197,4 +197,6 @@ metadata:
 - **多项目批量更新**：一次更多个项目时，逐项目备份（`tar --force-local -czf`）→ tar 管道镜像 → 逐项目 `diff -rq` 校验 → 汇总表输出。校验通过标准：映射内文件与源**逐字节一致**、文件数只增不减（增 = 新能力，如 v4.5 引入的 `scripts/kanban-watchdog.py` 与 kanban-executor 下的看板机制说明书）。
 - <!-- v5.0-P8 --> **原生程序路径用盘符正斜杠**：给 git/python/hermes.exe 传参必须 `C:/x/y`，`/c/x/y` 会 `cannot change to`；详见 `hermes-workflow-deploy` §1 第 5 条。
 - <!-- v5.0-P8 --> **本技能 `scripts/` 目录**：`deploy-one-project.sh` 支持环境变量 `SRC` 覆盖套件源路径（缺省 `F:/Gitee.com/hermes-workflow-kit`），无其他硬编码本机路径；换机时 `SRC=<新路径> bash deploy-one-project.sh ...` 即可。
+- **本机套件源已迁到 `D:/MyCode/hermes-workflow-kit`，`F:` 盘整盘不存在**：漏传 `SRC` 时脚本第一步就 `✗ 套件源 F:/Gitee.com/hermes-workflow-kit 不存在` 退出（这是好事，别当脚本坏了）。批量更新一律写成 `SRC=D:/MyCode/hermes-workflow-kit bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目> --prune`。
+- **旧版脚本会在项目 CHANGELOG 尾部留一个「空局部段」**：历史上被 `comm -13` 误判的残留表现是文件末尾只剩 `---` + `## 项目局部记录（部署时保留）` + 一行套件历史标题，此时项目 `CHANGELOG.md` 的 md5 与套件源**不相等**（新版脚本本身幂等，连跑两次 md5 稳定）。处置：核对正文是套件正文前缀后直接 `cp "$SRC/CHANGELOG.md"` 覆盖，复验 7 个项目 md5 与套件一致、`grep -c 项目局部记录` = 0。
 - **跑 `tests/run_tests.sh` 必须后台跑，且先清测试板**：本机 `hermes` CLI 单次调用约 10s（不是注释里写的 2-4s），第 10 步派单守卫单跑约 8-10 分钟、整个套件 20 分钟起，前台跑会被工具超时打断；被打断的那一轮会把测试板 `kit-p2-selftest-guards` 留成 **archived**（`boards rm` 默认归档不删卡），下一轮 `hermes kanban create` 按标题返回那张**归档卡**，B5 于是报 `cannot claim ... status=archived` 假红。处置：重跑前 `hermes kanban boards rm kit-p2-selftest-guards --delete`，然后后台跑 `tests/test_dispatch_guards.sh` 并轮询日志。判断真假红只看 `═══ 结果：N 通过 / M 失败 ═══` 尾行，不要用 grep 的退出码当结论。

@@ -45,6 +45,26 @@
 
 ---
 
+## v5.0-P15（2026-11-30）— 项目侧落地复查：空局部段残留 + 哨兵全板补齐（SKILL 1.5.3）
+
+**背景**：P14 之后把 7 个项目重新镜像到 `b4647ac`，发现项目 `CHANGELOG.md` 仍与套件源 md5 不等：
+文件末尾留着 `---` + `## 项目局部记录（部署时保留）` + 一行套件历史标题。来源是 P14 之前那版
+`deploy-one-project.sh` 按行集合差误判时写下的空段（新版脚本本身幂等，实测连跑两次 md5 稳定
+在 `03d8dabf…`），属历史残留而非新缺陷。
+
+- **清理口径**：先确认项目正文是套件正文的**前缀**（不丢项目记录）再整文件覆盖为套件源，
+  复验 7 个项目 md5 全等于套件源、`grep -c 项目局部记录` = 0。SKILL 坑区已记录该表现与处置。
+- **SKILL `hermes-workflow-update` 升 1.5.3**：补两条坑——①本机套件源已迁到
+  `D:/MyCode/hermes-workflow-kit`，`F:` 盘整盘不存在，`deploy-one-project.sh` 漏传 `SRC` 会在第一步退出；
+  ②上述「空局部段」残留的识别与处置。
+- **7 个项目部署后能力验收全绿**：`scripts/verify-deploy.sh` 实测 7/7 都是 `9 通过 / 0 失败（SKIP 1）`
+  （V1 因项目级无 `tests/` 转 SKIP）。补齐的动作：删 `cc-frontend-developer.md`（`~/.claude/agents`
+  11→10，源在 `通用角色库/deprecated/`）、覆盖全局 watchdog 与 `$HH/skills/devops/kanban-executor`、
+  为 7 个板各生成 `$HERMES_HOME/scripts/sentinel-<板>.sh` 包壳并挂 `every 5m` cron、
+  新建 `ys-beichun` 与 `jt-business-partner-mcp` 两块看板。`bootstrap-machine.sh --check` 现报 `OK=13 WARN=0 FAIL=0`。
+
+---
+
 ## v5.0-P13（2026-11-29）— 产出指纹补内容维度：脏文件改内容不再漏检
 
 **背景（真机事故）**：T-GZWHEADER-DEV-1-R2 返修卡，工人只改了两行断言，卡被判定器判成
