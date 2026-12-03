@@ -104,5 +104,41 @@ class FingerprintContentTest(unittest.TestCase):
             shutil.rmtree(outside, ignore_errors=True)
 
 
+class AuditMarkTest(unittest.TestCase):
+    """审计卡识别（D6=B）：_audit_reason 是判定器唯一的放行入口，必须只有
+    "显式声明"能命中，且两种标记互不替代、大小写不敏感。"""
+
+    def setUp(self):
+        self._saved = os.environ.pop("AUDIT_CARD", None)
+
+    def tearDown(self):
+        os.environ.pop("AUDIT_CARD", None)
+        if self._saved is not None:
+            os.environ["AUDIT_CARD"] = self._saved
+
+    def test_env_marker(self):
+        os.environ["AUDIT_CARD"] = "1"
+        self.assertIn("AUDIT_CARD=1", card_check._audit_reason("普通标题"))
+
+    def test_title_marker_case_insensitive(self):
+        for title in ("核对视图口径 [audit]", "核对视图口径 [AUDIT]", "核对视图口径 [Audit]"):
+            self.assertIn(card_check.AUDIT_MARKER, card_check._audit_reason(title), title)
+
+    def test_no_marker_is_empty(self):
+        # 不给标记就绝不能放行——放宽成"零改动也算完成"会让假 done 全部过关
+        for title in ("", "普通开发卡", "验收卡（无标记，靠关键词走验证型分支）"):
+            self.assertEqual(card_check._audit_reason(title), "", title)
+
+    def test_env_zero_is_not_marker(self):
+        os.environ["AUDIT_CARD"] = "0"
+        self.assertEqual(card_check._audit_reason("普通标题"), "")
+
+    def test_title_marker_wins_over_env(self):
+        # dispatch-lane 对标题卡也会置 AUDIT_CARD=1；摘要必须报"卡标题标记"，
+        # 否则操作员在卡上看不到真正的放行依据。
+        os.environ["AUDIT_CARD"] = "1"
+        self.assertIn(card_check.AUDIT_MARKER, card_check._audit_reason("核对口径 [audit]"))
+
+
 if __name__ == "__main__":
     unittest.main()

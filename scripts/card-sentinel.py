@@ -44,6 +44,8 @@ import time
 from datetime import datetime
 
 from wf_common import env, find_hermes, load_config, loads_tolerant
+# 审计标记只有一处定义（card_check.AUDIT_MARKER），哨兵与判定器不许各写一份。
+from card_check import AUDIT_MARKER
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
@@ -80,7 +82,16 @@ def build_prompt(card: dict, tid: str) -> str:
     if len(body) > MAX_PROMPT_CHARS:
         body = body[:MAX_PROMPT_CHARS] + "\n\n…（正文过长已截断，完整内容见看板卡）"
     head = f"任务卡 {tid}：{title}" if title else f"任务卡 {tid}"
-    return f"{head}\n\n{body}\n\n完成后提交并打印改动清单。"
+    # 审计卡（D6=B）：零改动是被允许的，必须提前说清——否则 worker 会硬造一个
+    # 改动来"证明自己干了活"，把只读审计变成改代码。判定侧靠 card_check 的
+    # AUDIT_MARKER，这里只负责把规则告诉工人。
+    audit_note = ""
+    if AUDIT_MARKER in title.lower():
+        audit_note = (
+            f"（本卡带审计标记 {AUDIT_MARKER}：允许零改动完成，不要为了凑产出而改文件；"
+            "结论与证据直接打印在最终输出里。）\n\n"
+        )
+    return f"{head}\n\n{audit_note}{body}\n\n完成后提交并打印改动清单。"
 
 
 def resolve_workdir(card: dict) -> str:

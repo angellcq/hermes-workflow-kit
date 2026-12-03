@@ -36,9 +36,10 @@
     2. 项目目录不是 git 仓库                          → skip(2)
     3. HEAD 变化                                     → produced(0)
     4. 工作区指纹变化                                 → produced(0)
-    5. 卡标题命中验证型关键词                          → skip(2)
-    6. 取不到卡内容（show 失败/解析不到标题）           → EMPTY(1)（按有风险处理）
-    7. 其余                                           → EMPTY(1)
+    5. 审计卡（AUDIT_CARD=1 或标题含 [audit]）         → skip(2)（D6=B）
+    6. 卡标题命中验证型关键词                          → skip(2)
+    7. 取不到卡内容（show 失败/解析不到标题）           → EMPTY(1)（按有风险处理）
+    8. 其余                                           → EMPTY(1)
 """
 from __future__ import annotations
 
@@ -52,6 +53,11 @@ from wf_common import env, find_hermes, native_path
 
 # 验证型关键词默认表（只匹配卡标题！），WF_VERIFY_KEYWORDS（逗号分隔）可覆盖
 DEFAULT_VERIFY_KEYWORDS = "验收,巡检,复核,盘点,闭环,演练,审计,只读,排查,对照实验"
+
+# 审计卡标记（D6=B）：标题含它 = 允许零改动完成。为什么还要第二个标记而不只靠
+# 上面那组关键词——关键词是"猜卡的性质"，标记是"建卡人明确声明"，审计卡
+# 标题未必带得上关键词（如「核对 jtdb 视图口径与 master 是否一致」）。
+AUDIT_MARKER = "[audit]"
 
 EXIT_PRODUCED = 0
 EXIT_EMPTY = 1
@@ -192,6 +198,32 @@ def _verify_keywords() -> list[str]:
     return [k.strip() for k in raw.split(",") if k.strip()]
 
 
+def _audit_reason(title: str) -> str:
+    """审计卡识别（D6=B）：返回非空串 = 本卡允许零改动完成。
+
+    两种标记都是**显式声明**，不做任何自动猜测：
+      - 环境变量 AUDIT_CARD=1（dispatch-lane 透传；手工派单可临时加）
+      - 卡标题含 [audit]（大小写不敏感，随卡走，不用改环境）
+
+    为什么需要它：只读/审计型卡（读代码写结论、查库出报告、核对口径）天然
+    零改动，而守卫⑥唯一的产出信号是「HEAD/工作区有没有变」⇒ 必然判 EMPTY
+    ⇒ block ⇒ 连续两次熔断。实测 t_cb5116ee 的两次 EMPTY 熔断就是这个原因，
+    而它的三条验收其实早已在 origin/master 满足——卡被 block 与模型干得好
+    不好无关，是判定器缺一档语义。
+
+    为什么不直接放宽成"零改动也算完成"：那会让真正的假 done 全部放行。
+    只读卡必须由建卡人写明标记，且放行时 verdict 说明会写进卡摘要留痕。
+    """
+    # 标题标记优先判定：卡标题是最可追溯的声明（会随卡展示给操作员），
+    # 环境变量只是"这一轮全批都算审计卡"的临时手段。dispatch-lane 对标题卡
+    # 也会把 AUDIT_CARD 置 1，若先看 env，摘要会误报成"环境变量声明"。
+    if title and AUDIT_MARKER in title.lower():
+        return f"卡标题含审计标记 {AUDIT_MARKER}"
+    if os.environ.get("AUDIT_CARD") == "1":
+        return "AUDIT_CARD=1 显式声明"
+    return ""
+
+
 def cmd_verdict(project_dir: str, board: str, task_id: str, snapshot_before: str) -> int:
     """三态判定。退出码即判定结果：0 produced / 1 EMPTY / 2 skip / 3 用法错误。"""
     # ---- 参数与快照格式校验（用法错误 → 3）----
@@ -251,22 +283,30 @@ def cmd_verdict(project_dir: str, board: str, task_id: str, snapshot_before: str
         print(f"produced: {'；'.join(parts)}{degraded_note}")
         return EXIT_PRODUCED
 
-    # ---- 判定顺序 5：卡标题命中验证型关键词 → skip ----
+    # ---- 判定顺序 5：审计卡（显式声明允许零改动）→ skip ----
+    # 放在 produced 之后：真改了东西的审计卡照旧记 produced（更强的产出信号）；
+    # 放在验证型关键词之前：标记优先于"猜"，两者都 skip 但说明文本要能区分。
     title = _task_title(board, task_id)
+    audit = _audit_reason(title)
+    if audit:
+        print(f"audit skip：{audit}，允许零改动完成（HEAD/工作区快照已记录，可供人工复核）{degraded_note}")
+        return EXIT_SKIP
+
+    # ---- 判定顺序 6：卡标题命中验证型关键词 → skip ----
     if title:
         for kw in _verify_keywords():
             if kw in title:
                 print(f"卡标题命中验证型关键词「{kw}」（验证型卡不要求 git 产出）")
                 return EXIT_SKIP
 
-    # ---- 判定顺序 6：取不到卡内容 → EMPTY（按有风险处理）----
+    # ---- 判定顺序 7：取不到卡内容 → EMPTY（按有风险处理）----
     # 取不到标题有两种可能：看板命令挂了 / 解析格式漂移。这时没法证明它
-    # 是验证型卡，宁可按零产出处理（fail-closed），也不能放过假 done。
+    # 是验证型卡或审计卡，宁可按零产出处理（fail-closed），也不能放过假 done。
     if not title:
         print("EMPTY：取不到卡内容，按有风险处理（零产出 + 无法确认是否验证型）" + degraded_note)
         return EXIT_EMPTY
 
-    # ---- 判定顺序 7：其余 → EMPTY ----
+    # ---- 判定顺序 8：其余 → EMPTY ----
     print(f"EMPTY：HEAD 与工作区均无变化，判定零产出（卡标题：{title}）{degraded_note}")
     return EXIT_EMPTY
 

@@ -22,6 +22,8 @@
 #   B11 cx- 卡                 → 走 codex 车道（假 codex 被调、含 -s workspace-write、
 #                                可写根收成单根的两个 -c、TASK.md 经 stdin 传、
 #                                claude 未被调、卡正常 done）
+#   B12 审计卡（标题含 [audit]）零产出 → 退出码 0，卡 done，摘要含 audit（D6=B）
+#   B13 AUDIT_CARD=1（标题无标记）零产出 → 退出码 0，卡 done，TASK.md 含审计卡模式段
 #
 # ⚠ 路径形态陷阱（实测踩过）：传给**原生程序**（git、假执行器内的 git、
 # dispatch-lane.sh 的 project_dir 参数）的路径必须是 C:/... 形式；
@@ -377,6 +379,32 @@ fi
 if [[ ! -s "$CALL_LOG" ]]; then ok "B11 claude 未被误调（车道隔离）"; else bad "B11 claude 被调用了：$(cat "$CALL_LOG")"; fi
 if echo "$B11_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B11 卡 done（复用三态产出校验）"; else bad "B11 卡状态异常：$(echo "$B11_SHOW" | head -3)"; fi
 fi
+
+# ── B12/B13：审计卡零改动放行（D6=B）──
+# 只读/核对型卡天生零改动，守卫⑥拿「HEAD/工作区有没有变」当唯一产出信号，
+# 必然判 EMPTY → block → 两次熔断（实测 t_cb5116ee 就是这样死的，而它的三条
+# 验收其实早已在 origin/master 满足）。放行必须**显式声明**：标题带 [audit]
+# 或 AUDIT_CARD=1；普通卡仍走 B4（零产出 → 1/blocked），不许整体放宽。
+echo "── B12 审计卡标题标记 [audit]：零改动放行 done ──"
+B12=$(new_card "B12 审计卡[audit]（核对口径，零改动放行）")
+OUT=$(FAKE_CLAUDE_MODE=none CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  bash scripts/dispatch-lane.sh "$B12" backend-developer "B12 审计任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
+RC=$?
+B12_SHOW=$(card_show "$B12")
+if [[ "$RC" -eq 0 ]]; then ok "B12 退出码 0（零改动被放行）"; else bad "B12 退出码期望 0，实际 $RC；输出：$OUT"; fi
+if echo "$B12_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B12 卡 done"; else bad "B12 卡状态异常：$(echo "$B12_SHOW" | head -3)"; fi
+if echo "$B12_SHOW" | grep -q "audit"; then ok "B12 摘要留痕含 audit"; else bad "B12 摘要缺 audit 留痕：$(echo "$B12_SHOW" | head -8)"; fi
+if grep -q "审计卡模式" <<<"$OUT"; then ok "B12 日志含审计卡模式"; else bad "B12 日志缺审计卡模式：$OUT"; fi
+
+echo "── B13 AUDIT_CARD=1（标题无标记）：同样放行 ──"
+B13=$(new_card "B13 手工声明审计卡")
+OUT=$(AUDIT_CARD=1 FAKE_CLAUDE_MODE=none CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  bash scripts/dispatch-lane.sh "$B13" backend-developer "B13 审计任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
+RC=$?
+B13_SHOW=$(card_show "$B13")
+if [[ "$RC" -eq 0 ]]; then ok "B13 退出码 0（AUDIT_CARD=1 放行）"; else bad "B13 退出码期望 0，实际 $RC；输出：$OUT"; fi
+if echo "$B13_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B13 卡 done"; else bad "B13 卡状态异常：$(echo "$B13_SHOW" | head -3)"; fi
+if grep -q "审计卡模式" <<<"$OUT"; then ok "B13 日志含审计卡模式（TASK.md 已带只读约束）"; else bad "B13 日志缺审计卡模式：$OUT"; fi
 
 echo ""
 echo "═══ 结果：$PASS 通过 / $FAIL 失败 ═══"

@@ -4,6 +4,39 @@
 
 ---
 
+## v5.0-P17（2026-12-03）— 审计卡放行：只读/核对型卡不再被产出校验熔断（D6=B）
+
+**背景（真机现象）**：守卫⑥唯一的产出信号是「HEAD / 工作区指纹有没有变」。只读/审计型卡
+（读代码写结论、查库出报告、核对口径）天然零改动 ⇒ 必然判 EMPTY ⇒ block ⇒ 连续两次熔断。
+`t_cb5116ee`（T-KSPUBTS-DEV-1-R1）就是这样死的：卡被 block 与模型干得好不好无关，我复核时发现
+它那三条验收其实**早已在 origin/master 满足**（4 个 `ks_pubts_*_target_select.sql` 的 join/dayidx
+计数、`KsPubtsSyncServiceTests.cs` 的 `await` 都在），只是判定器没有"零改动合法"这一档语义。
+
+芦哥拍板 **D6=B**：加显式标记放行，而不是整体放宽（整体放宽会把所有假 done 一起放过）。
+
+- `scripts/card_check.py`：新增 `AUDIT_MARKER = "[audit]"` 与 `_audit_reason(title)`；判定顺序插入
+  **第 5 档**（produced 之后、验证型关键词之前）：
+  `AUDIT_CARD=1` 或 **卡标题含 `[audit]`（大小写不敏感）** → `skip(2)`，说明文本写
+  `audit skip：…允许零改动完成（快照已记录）` 并进卡摘要留痕。取不到标题仍按 EMPTY（fail-closed）。
+- `scripts/dispatch-lane.sh`：`AUDIT_CARD="${AUDIT_CARD:-${WF_AUDIT_CARD:-0}}"`；claim 后算
+  `audit_mode`（环境变量 **或** 用 `card_title` 探标题标记），日志报「审计卡模式」，TASK.md 追加
+  **## 审计卡模式** 段（明确"不要为了凑产出而修改任何文件；结论与证据打印在最终输出"——否则 worker
+  会硬造一个改动把审计卡变成修改卡）；判定时以 `AUDIT_CARD="$audit_mode"` 显式透传给 python
+  （wf.env `source` 出来的变量不是 export，不带就到不了子进程）。
+- `scripts/card-sentinel.py`：`from card_check import AUDIT_MARKER`（标记只许一处定义）；
+  `build_prompt()` 对带标记的卡前置一句审计说明（卡正文仍内联，worker 不查板）。
+- 测试：`tests/test_card_check.py` 新增 `AuditMarkTest` 4 例（env 标记 / 标题三种大小写 / 无标记必须为空 /
+  `AUDIT_CARD=0` 不算标记）；`tests/test_dispatch_guards.sh` 新增 **B12**（标题 `[audit]` 零产出 →
+  退出码 0、卡 done、摘要含 audit、日志含审计卡模式）与 **B13**（`AUDIT_CARD=1`、标题无标记 → 同样放行），
+  普通卡零产出仍由 B4 断言 `1 / blocked`（防放行扩大化）。
+- **实测（本机）**：`test_card_check.py` **9/9 OK**；`test_dispatch_guards.sh` 见本轮日志
+  （改前基线 44 通过 / 0 失败，新增 9 条断言）。
+- **使用约定**：只读/审计卡建卡时把 `[audit]` 写进**标题**（随卡走，不用改环境）；手工临时派单可
+  `AUDIT_CARD=1 bash scripts/dispatch-lane.sh …`。验证型关键词那条老路（标题含 验收/巡检/只读/审计…）
+  仍然有效，两者互不替代。
+
+---
+
 ## v5.0-P16（2026-12-03）— 自动派单「报错」根因收口：worker 拿不到正文 / 不在卡目录干活 / 假绿
 
 **背景（芦哥反馈「自动派单有报错」）**：先复现再修，全部有实测证据。真正的故障不是模型、不是

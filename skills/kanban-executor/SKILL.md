@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.1.17
+version: 1.1.18
 platforms: [windows, linux, macos]
 ---
 
@@ -708,6 +708,13 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     实测同一分钟内 `claude -p "只回复 OK"` 成功、而 lane 里那次 400（`Profile 'glm' has no enabled
     models`）→ `terminal_reason: api_error`、worker exit=1、卡被 block。遇到这类 400 先直接重跑一次
     `claude -p` 判定，别去改 dispatch-lane 逻辑；卡 block 后按 §3 处置重派即可。
+32. **只读/审计卡必须先声明，否则零改动必被熔断**：守卫⑥的产出信号只有「HEAD / 工作区指纹有没有变」，
+    读代码写结论、查库出报告、核对口径这类卡天然零改动 ⇒ 判 EMPTY ⇒ block ⇒ 两次熔断（实测
+    `t_cb5116ee`，而它的三条验收早已在 origin/master 满足）。**建只读/审计卡时把 `[audit]` 写进标题**
+    （`card_check.AUDIT_MARKER`，大小写不敏感），手工临时派单用 `AUDIT_CARD=1`。放行时 verdict 写
+    `audit skip：…` 进卡摘要留痕；dispatch-lane 还会在 TASK.md 加「## 审计卡模式」段明确
+    「不要为了凑产出而改文件」——不写这段 worker 会硬造一个改动，把只读卡变成修改卡。
+    绝不允许把「零改动也算完成」整体放宽（那会放过所有假 done）：无标记的普通卡零产出仍判 EMPTY（B4）。
 
 
 

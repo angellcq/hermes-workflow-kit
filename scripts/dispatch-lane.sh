@@ -15,6 +15,7 @@
 # 环境变量（缺省取 wf.env 同名键）:
 #   FORCE_DISPATCH=1      跳过守卫②③
 #   SKIP_PRODUCE_CHECK=1  收尾直接 complete（透传给 card_check.py）
+#   AUDIT_CARD=1          审计/只读卡：允许零改动完成（透传给 card_check.py；卡标题带 [audit] 等效）
 #
 # 退出码: 0 成功完成 / 1 产出校验未通过(已 block) / 2 参数或环境错误
 #         / 3 守卫拒绝派单 / 其他=底层 claude 退出码
@@ -64,6 +65,13 @@ WF_CODEX_SANDBOX="${WF_CODEX_SANDBOX:-workspace-write}"
 WF_CLAUDE_AGENT_ENABLE="${WF_CLAUDE_AGENT_ENABLE:-1}"
 WF_CLAUDE_AGENTS_DIR="${WF_CLAUDE_AGENTS_DIR:-$HOME/.claude/agents}"
 WF_CLAUDE_PERMISSION_MODE="${WF_CLAUDE_PERMISSION_MODE:-acceptEdits}"
+# 【D6=B】审计卡：只读/核对/调研型卡天然零改动，而守卫⑥唯一的产出信号是
+# 「HEAD/工作区有没有变」⇒ 必然判 EMPTY → block → 两次即熔断（实测
+# t_cb5116ee 就是这样死的，它的三条验收其实早已在 origin/master 满足）。
+# 放行条件只有两档，都是显式声明：AUDIT_CARD=1 或卡标题含 [audit]。
+# 判定放在 card_check.py（唯一实现），本脚本只透传 + 在 TASK.md/日志留痕，
+# 绝不把"零改动"整体放宽——那会放过真正的假 done。
+AUDIT_CARD="${AUDIT_CARD:-${WF_AUDIT_CARD:-0}}"
 
 log()  { echo "[$(date +%H:%M:%S)] $*" >&2; }
 warn() { echo "[$(date +%H:%M:%S)] ⚠ $*" >&2; }
@@ -83,6 +91,7 @@ usage() {
 环境变量:
   FORCE_DISPATCH=1      跳过守卫②③（双重派单/claim 复核）
   SKIP_PRODUCE_CHECK=1  收尾直接 complete（透传给 card_check.py）
+  AUDIT_CARD=1          审计/只读卡：允许零改动完成（卡标题带 [audit] 等效）
 
 退出码: 0 成功完成 / 1 产出校验未通过(已 block) / 2 参数或环境错误
         / 3 守卫拒绝派单 / 其他=底层 claude 退出码
@@ -259,6 +268,22 @@ main() {
     return 2
   fi
 
+  # 【D6=B】审计卡判定与留痕：环境变量 AUDIT_CARD=1，或卡标题含 [audit]
+  # （与 card_check.py 的 AUDIT_MARKER 同一语义）。判定器里同样认这两档，
+  # 这里提前算出来是为了：① 日志可见 ② TASK.md 里给 worker 明确指令
+  # （"不要为了凑产出而改文件"），否则 worker 会硬造一个改动把审计卡变成
+  # 修改卡。真正放行仍只由 card_check.py 决定。
+  local audit_mode=0 title_probe=""
+  if [[ "$AUDIT_CARD" == "1" ]]; then
+    audit_mode=1
+  else
+    title_probe="$(card_title "$BOARD" "$task_id" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    [[ "$title_probe" == *"[audit]"* ]] && audit_mode=1
+  fi
+  if [[ "$audit_mode" == "1" ]]; then
+    log "审计卡模式：允许零改动完成（仍拍前后快照留痕）"
+  fi
+
   # ═══ 守卫④：派单前快照 ═══
   # 路径先过 native_path 转换（git-bash 的 /d/tmp 传给原生 python 会
   # chdir 失败 NotADirectoryError——转换在 python 侧 wf_common.native_path 做）。
@@ -297,6 +322,14 @@ main() {
 - 命令用 shell 工具直接跑（Windows 上是 PowerShell 工具）；不要写「A && B」这种链式命令，
   会被判定"含多个操作需人工批准"而卡死——一条一条执行。
 EOF
+    if [[ "$audit_mode" == "1" ]]; then
+      cat <<'EOF'
+## 审计卡模式
+- 本卡是只读/审计卡：判定器已放行"零改动完成"，**不要为了凑产出而修改任何文件**。
+- 把结论直接打印在最终输出里（会进派单日志），逐条给证据（`文件:行` 或命令与输出）。
+- 若确实需要改动才能给出结论，停下来在输出里说明原因，不要擅自改代码。
+EOF
+    fi
   } > "$task_md"
 
   # ═══ 守卫⑤：默认注入工具白名单 + 输出上限 ═══
@@ -416,7 +449,9 @@ EOF
   # （CRLF/LF 不一致）导致判定恒为"有产出"，守卫从未生效。
   local snap_after verdict_out verdict_rc
   snap_after="$("$PY_BIN" "$CARD_CHECK_PY" snapshot "$project_dir" 2>/dev/null)" || true
-  verdict_out="$("$PY_BIN" "$CARD_CHECK_PY" verdict "$project_dir" "$BOARD" "$task_id" "$snap_before" 2>&1)"
+  # 审计卡标记必须显式带上：wf.env 里设的 AUDIT_CARD 是 source 出来的普通
+  # 变量（非 export），不会自动进 python 子进程的环境。
+  verdict_out="$(AUDIT_CARD="$audit_mode" "$PY_BIN" "$CARD_CHECK_PY" verdict "$project_dir" "$BOARD" "$task_id" "$snap_before" 2>&1)"
   verdict_rc=$?
 
   case "$verdict_rc" in
