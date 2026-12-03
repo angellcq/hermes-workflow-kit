@@ -151,6 +151,42 @@ card_title() {
   "$WF_HERMES" kanban --board "$1" show "$2" 2>/dev/null | sed -n 's/^Task [^:]*:[[:space:]]*//p' | head -1
 }
 
+# 守卫⑤b：worker 的沙箱写不了 gitdir 时，派单器在沙箱外代提交。
+# 触发条件（全部满足才动手）：工作目录是 git 仓库 + 派单前工作区干净 + worker 没让
+# HEAD 前进 + 现在工作区有改动。派单前就脏的工作区一律跳过——不能把别人的未提交
+# 改动打包进这次提交。
+# 为什么需要它：linked worktree 的真实 gitdir 在主仓 .git/worktrees/<id>（工作目录
+# 外），codex workspace-write 沙箱在 Windows 上无法把外部目录加进可写根，实测四种
+# 写法（--add-dir .git 文件 / 主仓 .git / writable_roots 配置 / 双 add-dir）全部
+# 报 index.lock: Permission denied。没有这一步，worktree 卡的产出永远进不了提交。
+maybe_commit_worker_output() {
+  local dir="$1" tid="$2" board="$3" head_before="$4" dirty_before="$5"
+  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  local head_now dirty_now
+  head_now="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+  dirty_now="$(git -C "$dir" status --porcelain 2>/dev/null | tr -d '\r')"
+  [[ -n "$dirty_now" ]] || return 0
+  if [[ -n "$dirty_before" ]]; then
+    log "代提交：跳过（派单前工作区已有 $(printf '%s\n' "$dirty_before" | grep -c . ) 项未提交改动，可能是别人的在途工作）"
+    return 0
+  fi
+  if [[ "$head_now" != "$head_before" ]]; then
+    log "代提交：不需要（worker 已自行提交，HEAD ${head_before:0:8} → ${head_now:0:8}）"
+    return 0
+  fi
+  local title
+  title="$(card_title "$board" "$tid" 2>/dev/null | tr -d '\r')"
+  git -C "$dir" add -A >/dev/null 2>&1 || { warn "代提交：git add 失败，保留工作区改动"; return 0; }
+  if ! git -C "$dir" \
+      -c user.name="${WF_COMMIT_NAME:-kanban-lane}" \
+      -c user.email="${WF_COMMIT_EMAIL:-kanban-lane@local}" \
+      commit -q -m "kanban $tid: ${title:-lane 产出}" >/dev/null 2>&1; then
+    warn "代提交：git commit 失败，保留工作区改动"
+    return 0
+  fi
+  log "代提交：完成 $(git -C "$dir" log --oneline -1 2>/dev/null | tr -d '\r')（$(printf '%s\n' "$dirty_now" | grep -c .) 个文件）"
+}
+
 # ════════════════════════════════════════════════════════════════
 # 主流程
 # ════════════════════════════════════════════════════════════════
@@ -297,6 +333,14 @@ main() {
     snap_before=""
   fi
 
+  # 代提交（守卫⑤b）的基线：worker 动手前 HEAD 在哪、工作区是否本来就脏。
+  # 只对 git 仓库有意义；非仓库留空，代提交函数自己会跳过。
+  local head_before="" dirty_before=""
+  if git -C "$project_dir" rev-parse --git-dir >/dev/null 2>&1; then
+    head_before="$(git -C "$project_dir" rev-parse HEAD 2>/dev/null || true)"
+    dirty_before="$(git -C "$project_dir" status --porcelain 2>/dev/null | tr -d '\r')"
+  fi
+
   # ---- 写 TASK.md（防空任务：worker 的启动指令只有"读 TASK.md 并执行"）----
   # 车道行是 codex 车道唯一能携带的系统约束（codex 无 --agent 机制），必须写进卡。
   local lane_hint
@@ -322,6 +366,25 @@ main() {
 - 命令用 shell 工具直接跑（Windows 上是 PowerShell 工具）；不要写「A && B」这种链式命令，
   会被判定"含多个操作需人工批准"而卡死——一条一条执行。
 EOF
+    if [[ "$lane" == "codex" ]]; then
+      # 【实测 2026-12-03】codex 在 Windows 上的 shell 是 PowerShell，且沙箱只允许写
+      # 工作目录。这两条不写进 TASK.md，worker 会踩：`cd x && git ...` 报
+      # "标记 && 不是此版本中的有效语句分隔符"（PS 5.1）；npm/nuget 默认缓存落在
+      # 用户目录 → "destination is outside the writable sandbox" 被拒。
+      cat <<'EOF'
+## 执行环境（codex 车道，务必遵守）
+- 你的 shell 是 **Windows PowerShell**，不是 bash（bash 不在 PATH）。不要用 `&&`、`||`、`$(...)`、
+  反引号把多条命令串起来（PS 5.1 直接语法报错）；一条命令一次执行。确需 bash 语法时用
+  `& "C:\Program Files\Git\bin\bash.exe" -lc "..."`。
+- git 一律写 `git -C "<工作目录绝对路径>" ...`，不要依赖当前目录。
+- 依赖缓存必须写在工作目录内（沙箱只放行工作目录的写操作）：
+  `$env:npm_config_cache="$PWD\.npm-cache"`、`$env:NUGET_PACKAGES="$PWD\.nuget-packages"`、
+  Maven 用 `-Dmaven.repo.local=".m2repo"`。写工作目录之外的任何路径都会被拒（实测报
+  "destination is outside the writable sandbox"），需要外部路径就停下来说明，不要反复重试。
+- 如果工作目录的 `.git` 是一个**文件**（linked worktree 形态），沙箱无法写它：`git add/commit`
+  会报 `index.lock: Permission denied`，这是预期，不要重试；改完文件直接结束，派单器会代提交。
+EOF
+    fi
     if [[ "$audit_mode" == "1" ]]; then
       cat <<'EOF'
 ## 审计卡模式
@@ -389,15 +452,22 @@ EOF
       codex_extra=(-c sandbox_workspace_write.exclude_slash_tmp=true
                    -c sandbox_workspace_write.exclude_tmpdir_env_var=true)
     fi
-    # 【实测缺陷 2026-12-03】workspace-write 沙箱默认把 .git 当只读：codex 能改
-    # 工作区文件，但 git add/commit 报
+    # 【实测缺陷 2026-12-03】workspace-write 沙箱默认把工作目录里的 .git 当只读：
+    # codex 能改工作区文件，但 git add/commit 报
     #   fatal: Unable to create '.../.git/index.lock': Permission denied
-    # → 卡要求"改完提交"时 codex 只能交回未提交的工作区改动（虽然守卫⑥按工作区
-    # 差异仍判 produced，但卡片与提交链是断的）。--add-dir 显式把 .git 加进可写根
-    # 后实测提交成功（probe 仓 70a11e1、status 干净）。.git 不存在（非仓库）就不传。
-    local codex_git=()
-    if [[ -e "$project_dir/.git" ]]; then
+    # → 卡要求"改完提交"时 codex 只能交回未提交的工作区改动。--add-dir 显式把
+    # 项目内的 .git 加进可写根后提交成功（探针仓 70a11e1 / cx 冒烟 d9630b8）。
+    # 【边界，同日实测】--add-dir 只在目标位于工作目录内时生效：linked worktree 的
+    # .git 是文件、真实 gitdir 在主仓 .git/worktrees/<id>（工作目录外），加不加
+    # --add-dir 都报同样的 Permission denied（V1 传 .git 文件 / V2 传主仓 .git /
+    # V3 writable_roots 配置 / V4 双 add-dir 四组全失败）。这类卡的提交改由派单器
+    # 在沙箱外代做（见守卫⑤b），这里就别传一个没用的目录。
+    local proc_gitdir codex_git=()
+    proc_gitdir="$(git -C "$project_dir" rev-parse --git-dir 2>/dev/null || true)"
+    if [[ "$proc_gitdir" == ".git" ]]; then
       codex_git=(--add-dir "$(py_native_path "$project_dir/.git")")
+    elif [[ -n "$proc_gitdir" ]]; then
+      log "gitdir 在工作目录外（$proc_gitdir）：沙箱写不进，提交由派单器代做"
     fi
     log "派单 [task=$task_id lane=codex agent=$agent_name board=$BOARD workdir=$project_dir sandbox=$WF_CODEX_SANDBOX]"
     "$CODEX_BIN" exec -s "$WF_CODEX_SANDBOX" "${codex_extra[@]}" "${codex_git[@]}" -C "$codex_dir" - < "$task_md"
@@ -445,6 +515,10 @@ EOF
 
   # SKIP_PRODUCE_CHECK=1：操作员显式跳过校验（透传给 card_check.py 由其守卫①处理，
   # 这里同样直接 complete，与判定器 skip(2) 语义一致）
+  # 代提交放在产出校验之前：worktree 卡（以及 worker 忘了提交的卡）靠它把工作区
+  # 改动落成提交，否则 produced 只是"脏工作区"，随时可能丢。
+  maybe_commit_worker_output "$project_dir" "$task_id" "$BOARD" "$head_before" "$dirty_before"
+
   if [[ "${SKIP_PRODUCE_CHECK:-0}" == "1" || -n "$no_check" ]]; then
     [[ -n "$no_check" ]] && warn "无快照基准线，按任务卡约定本次不做产出校验，直接收尾"
     "$WF_HERMES" kanban --board "$BOARD" complete "$task_id" \

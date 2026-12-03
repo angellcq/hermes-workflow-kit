@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.1.19
+version: 1.1.20
 platforms: [windows, linux, macos]
 ---
 
@@ -736,8 +736,22 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     29 条断言全红假回归）；② 只做 dry-run 断言的卡（S1/S2b）要立即 `complete` 收掉——它们留在
     ready 会占掉后续真派轮次的 `max_per_agent=1` 名额，甚至被带去**真调 codex**；③ 数"派了几次"
     要按 fake 执行器的 `START` 行计数，别按 tid 出现次数（TASK.md 内容里也有 tid，一次派单会命中两行）。
-
-
+37. **codex 沙箱边界：只有工作目录内的可写根算数，worktree 卡必须由派单器代提交**（2026-12-03 矩阵实测）：
+    ① linked worktree（`.git` 是文件、真实 gitdir 在主仓 `.git/worktrees/<id>`）四种写法全失败——`--add-dir`
+    传 `.git` 文件 / 传主仓 `.git` / `-c sandbox_workspace_write.writable_roots=[...]` / 双 add-dir，
+    一律 `index.lock: Permission denied`；`--add-dir` 不扩大沙箱、不关沙箱（工作区外写仍被拒
+    `destination is outside the writable sandbox`）。所以判据不能是 `[[ -e $dir/.git ]]`，要
+    `git -C "$dir" rev-parse --git-dir`：等于 `.git` 才传 `--add-dir`，否则说明 gitdir 在工作目录外、
+    由 `dispatch-lane.sh` 的守卫⑤b `maybe_commit_worker_output()` 在沙箱外代提交
+    （提交信息 `kanban <tid>: <标题>`；派单前工作区本来就脏时跳过，不把别人的在途改动打包进去）。
+    ② codex 在 Windows 上的 shell 是 **PowerShell**：`cd x && git ...` 报「标记“&&”不是此版本中的有效语句分隔符」
+    （PS 5.1），bash 不在 PATH。TASK.md 的 codex 段必须写明「逐条执行、git 用 `git -C <绝对路径>`」，
+    否则探针/worker 会把语法错误误判成沙箱问题。
+    ③ 依赖缓存默认落在用户目录（沙箱外，写被拒）：npm/nuget/maven 要在 TASK.md 里指到工作目录内。
+38. **测试/冒烟的清理动作必须先证明进程已死**：前台 `timeout` 打断不了已经起飞的测试（每条 hermes CLI ~8s，
+    guards 全程 8–10 分钟），残留进程会继续跑；此时 `boards rm --delete` 会把测试自己的板删掉（后续断言全假红），
+    `rm -rf .test-tmp` 报 `Device or resource busy`。规矩：长测试一律 `background=true, notify=true`；
+    清理前 `ps -W | grep /usr/bin/bash` 确认无存活，看到 busy 就先杀进程再删，不要把 busy 报错当"删掉了"。
 
 ## 参考资料
 

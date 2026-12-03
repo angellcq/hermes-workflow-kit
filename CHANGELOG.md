@@ -4,6 +4,59 @@
 
 ---
 
+## v5.0-P19（2026-12-03）— codex 车道彻底去沙箱/环境干扰：worktree 代提交 + PowerShell 约束
+
+**背景（芦哥："我要解决的是看板派发的任务，codex 能正常执行，不会收到沙箱或别的因素影响"）**：
+P18 给 codex 加了 `--add-dir <repo>/.git` 后，普通仓库能提交了，但还有两类卡会被环境卡死：
+
+1. **linked worktree 卡永远提交不了**：worktree 形态卡的 `.git` 是一个文件，真实 gitdir 位于主仓
+   `.git/worktrees/<id>`（工作目录**外**）。矩阵实测四种写法全部 `index.lock: Permission denied`
+   （`--add-dir` 传 `.git` 文件 / 传主仓 `.git` / `-c sandbox_workspace_write.writable_roots=[...]` /
+   双 add-dir）⇒ Windows `workspace-write` 只在可写根**位于工作目录内**时生效。P18 的
+   `[[ -e $dir/.git ]]` 判据对 worktree 恒真，于是每轮都传一个无效目录，日志看着"已加白"、
+   实际 commit 一直失败。
+2. **codex 的 shell 是 PowerShell（不是 bash）**：`cd X && git ...` 在 PS 5.1 直接报
+   「标记“&&”不是此版本中的有效语句分隔符」；bash 不在 PATH；`npm config get cache` 落在用户目录
+   （沙箱外，写即被拒）。TASK.md 不写清楚，worker 会把语法错误当沙箱故障、反复重试。
+   另外矩阵第一版"worktree 全失败"其实是探针自己用了 `&&`——教训：探针结论先排除执行环境。
+
+**改动**：
+
+- `scripts/dispatch-lane.sh`：
+  - 新增**守卫⑤b** `maybe_commit_worker_output()`：worker 返回后、产出校验前，若「是 git 仓库 +
+    派单前工作区干净 + HEAD 未前进 + 现在工作区有改动」⇒ 派单器在沙箱外 `git add -A` +
+    `commit -m "kanban <tid>: <标题>"`；派单前就脏则跳过（不替别人提交在途改动）；worker 已自行
+    提交则记「代提交：不需要」。
+  - 快照采集后新增 `head_before`/`dirty_before` 基线。
+  - codex 分支判据改为 `git -C "$project_dir" rev-parse --git-dir`：只有等于 `.git` 才传
+    `--add-dir`；gitdir 在工作目录外时记「gitdir 在工作目录外（…）：沙箱写不进，提交由派单器代做」
+    且**不传**无效目录。
+  - TASK.md 新增 codex 专用段「## 执行环境（codex 车道，务必遵守）」：PowerShell 逐条执行、
+    `git -C <绝对路径>`、依赖缓存写进工作目录、worktree 提交失败属预期不要重试。
+- `tests/test_dispatch_guards.sh`：假 claude 新增 `FAKE_CLAUDE_MODE=dirty_tracked`（改已跟踪文件、
+  不 add 不 commit，模拟 worktree 漏提交）；新增 **B14**（5 断言：退出码 0 / 卡 done / 日志含
+  「代提交：完成」/ HEAD 前进 / 提交信息含 `kanban <tid>`）与 **B15** 静态守卫（脚本含 codex 执行环境段、
+  PowerShell、`rev-parse --git-dir`）。
+
+**实测**：
+
+- 真 codex + worktree 卡端到端（板 `verify-wt-231122`，卡 `t_3cc10f44`，anchor `wt_anchor_231122`）：
+  `[23:12:34] gitdir 在工作目录外（…/.git/worktrees/t_3cc10f44）：沙箱写不进，提交由派单器代做`
+  → codex 只改工作区（`hello.txt` 追加 `wt-ok-231122`）→ `[23:14:22] 代提交：完成 48b0a16
+  kanban t_3cc10f44: worktree 卡：codex 改文件（提交由派单器代做）（1 个文件）`
+  → 卡 `status: done` / produced（HEAD `63fcad0` → `48b0a16`），worktree 分支 `wt/t_3cc10f44`
+  干净、anchor 主仓 HEAD 未动。哨兵全程 176s。
+- 回归：`tests/test_dispatch_guards.sh` **59 通过 / 0 失败**（含 B14 代提交、B15 codex 执行环境静态守卫）；
+  `tests/test_card_check.py` **10 tests OK**；`tests/test_sentinel.sh` **18 通过 / 0 失败**；
+  `python scripts/check-references.py` 引用完整性通过。
+- 普通 dir 卡真 codex 复测（板 `verify-cxd-232334`，卡 `t_ec61a14b`）：判据仍传 `--add-dir`，
+  codex 自己提交 `99d7f68 cxd smoke 232334`，工作区干净、卡 done，代提交未重复动作。
+- 测试板/scratch 已清理（`verify-wt-231122`、`verify-cxd-232334` 已 `boards rm --delete`）。
+
+**未做**：部署仍冻结（P16–P19 未下发 5 个项目 `.hermes/` 与 `$HERMES_HOME`）；提交/推送待芦哥发话。
+
+---
+
 ## v5.0-P18（2026-12-03）— codex 车道跑通 + 双车道同轮并行派单（含板级互斥）
 
 **背景（芦哥指令：先测 codex 自动派单，再测 cc/cx 同步派发）**：codex 车道本身能跑通

@@ -112,6 +112,12 @@ case "${FAKE_CLAUDE_MODE:-none}" in
   dirty)
     echo v2 > "${FAKE_CLAUDE_REPO:?}/pre-untracked.txt"
     exit 0 ;;
+  dirty_tracked)
+    # 只改**已跟踪**文件、不 add 不 commit：模拟 codex 在 worktree 卡里被沙箱挡住
+    # 提交、只交回脏工作区的形态（B14 代提交）。必须在已跟踪文件上动手，否则
+    # HEAD 不动 + 状态行变化也说不清是"漏提交"还是"新建文件"。
+    echo "worker-edit-$(date +%s%N)" >> "${FAKE_CLAUDE_REPO:?}/base.txt"
+    exit 0 ;;
   fail7) exit 7 ;;
   *)     exit 0 ;;
 esac
@@ -409,6 +415,33 @@ B13_SHOW=$(card_show "$B13")
 if [[ "$RC" -eq 0 ]]; then ok "B13 退出码 0（AUDIT_CARD=1 放行）"; else bad "B13 退出码期望 0，实际 $RC；输出：$OUT"; fi
 if echo "$B13_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B13 卡 done"; else bad "B13 卡状态异常：$(echo "$B13_SHOW" | head -3)"; fi
 if grep -q "审计卡模式" <<<"$OUT"; then ok "B13 日志含审计卡模式（TASK.md 已带只读约束）"; else bad "B13 日志缺审计卡模式：$OUT"; fi
+
+echo ""
+echo "── B14 守卫⑤b：worker 只改文件不提交 → 派单器代提交 ──"
+# linked worktree 的真实 gitdir 在工作目录外，codex 沙箱写不进去（实测四种写法全败），
+# worker 只能交回脏工作区。代提交必须在沙箱外把它落成提交，否则 produced 只是"未提交
+# 改动"。这里用假执行器只改已跟踪文件、不提交，验证代提交真的发生且 HEAD 前进。
+B14=$(new_card "B14 代提交（worker 漏提交）")
+B14_HEAD_BEFORE="$(git -C "$REPO_NATIVE" rev-parse HEAD)"
+OUT=$(FAKE_CLAUDE_MODE=dirty_tracked CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  bash scripts/dispatch-lane.sh "$B14" backend-developer "B14 代提交任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
+RC=$?
+B14_HEAD_AFTER="$(git -C "$REPO_NATIVE" rev-parse HEAD)"
+B14_SHOW=$(card_show "$B14")
+if [[ "$RC" -eq 0 ]]; then ok "B14 退出码 0"; else bad "B14 退出码期望 0，实际 $RC；输出：$OUT"; fi
+if echo "$B14_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B14 卡 done"; else bad "B14 卡状态异常"; fi
+if grep -q "代提交：完成" <<<"$OUT"; then ok "B14 日志含代提交完成"; else bad "B14 日志缺代提交痕迹：$(tail -5 <<<"$OUT")"; fi
+if [[ "$B14_HEAD_BEFORE" != "$B14_HEAD_AFTER" ]]; then ok "B14 HEAD 已前进（代提交落库）"; else bad "B14 HEAD 未变，代提交没发生"; fi
+if git -C "$REPO_NATIVE" log -1 --format=%s | grep -q "kanban $B14"; then ok "B14 提交信息带卡号"; else bad "B14 提交信息缺卡号：$(git -C "$REPO_NATIVE" log -1 --format=%s)"; fi
+
+echo ""
+echo "── B15 静态：codex 车道 TASK.md 带 PowerShell/沙箱约束；--add-dir 只给项目内 .git ──"
+# 实测：codex 的 shell 是 PowerShell（&& 直接语法报错）、沙箱只放行工作目录写、
+# worktree 的 gitdir 加不进去。这些约束必须写进 TASK.md，且不能对 worktree 传
+# 无用的 --add-dir（会让日志误导成"已放行"）。
+if grep -q "执行环境（codex 车道" scripts/dispatch-lane.sh; then ok "B15 TASK.md 含 codex 执行环境段"; else bad "B15 缺 codex 执行环境段"; fi
+if grep -q 'PowerShell' scripts/dispatch-lane.sh; then ok "B15 执行环境段点名 PowerShell"; else bad "B15 未点名 PowerShell"; fi
+if grep -q 'rev-parse --git-dir' scripts/dispatch-lane.sh; then ok "B15 用 rev-parse --git-dir 区分普通仓/worktree"; else bad "B15 缺 gitdir 判据"; fi
 
 echo ""
 echo "═══ 结果：$PASS 通过 / $FAIL 失败 ═══"
