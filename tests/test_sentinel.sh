@@ -5,14 +5,17 @@
 # 注入 dispatch-lane.sh（哨兵 → 派单器 → 假 claude），绝不真调 claude。
 # 自建一次性看板（kit-p3-selftest-$$ 随机后缀），结束归档清理。
 #
-# 6 个场景、8 个断言：
+# 8 个场景、12 个断言：
 #   S1 --dry-run 不写 state、不改卡状态
 #   S2 空 assignee 的 ready 卡不派（WOULD_DISPATCH 里不出现）
+#   S2b cx- 卡进入派单范围（多前缀过滤）
 #   S3 cc- 卡会派（假执行器被调用，fake-claude.calls 里有该 tid）
 #   S4 冷却生效（确定性预置）：新卡预置 cooldown[tid]=now+9999 → SKIP cooldown；
 #     另断言 SKIP <S3> claimed（claimed 卡必须打印——静默跳过是排错盲区）
 #   S5 熔断生效：fails[tid]=3 预置 → 卡被 block 且输出 fused
 #   S6 并发上限：WF_MAX_CONCURRENT=1 且已有一张 running 卡 → SKIP global-limit
+#   S7 同轮并行派单：两张卡 PARALLEL 2 且 worker 启动时间窗重叠（串行会 >=5s）
+#   S8 板级互斥：两哨兵同时扫同一板 → 一个 SKIP tick-lock，卡只被派一次
 #
 # ⚠ 路径铁律（本项目踩过 3 次）：传给原生程序（python/git/假执行器内的 git）的
 # 路径必须 C:/x/y 形态；MSYS 的 /c/x/y 原生 git 报 fatal。全部经 cygpath -m
@@ -67,6 +70,10 @@ cat > "$FAKE_CLAUDE" <<'FAKEEOF'
 # 一并记进调用记录，S3 才能断言"calls 里有该 tid"。
 set -u
 echo "ARGS: $*" >> "${FAKE_CLAUDE_CALLS:?FAKE_CLAUDE_CALLS 未设置}"
+# 并发断言用：记录 worker 真正开始执行的时刻（S7 要证两张卡的时间窗重叠），
+# 以及可配的停留时长（串行实现下第二张卡必须等第一张结束，时间窗不重叠）。
+echo "START $(date +%s) $$" >> "$FAKE_CLAUDE_CALLS"
+sleep "${FAKE_CLAUDE_SLEEP:-0}"
 if [[ "${2:-}" =~ ([^[:space:]]*TASK\.md) && -f "${BASH_REMATCH[1]}" ]]; then
   echo "TASK_MD: $(cat "${BASH_REMATCH[1]}")" >> "$FAKE_CLAUDE_CALLS"
 fi
@@ -141,6 +148,10 @@ S1_ST=$(card_status "$S1")
 if [[ ! -e "$STATE" ]]; then ok "S1 dry-run 未写 state（文件不存在）"; else bad "S1 dry-run 写了 state！内容：$(cat "$STATE")"; fi
 if [[ "$S1_ST" == "ready" ]]; then ok "S1 卡仍 ready（dry-run 不动卡）"; else bad "S1 卡状态被改：$S1_ST"; fi
 if echo "$OUT" | grep -q "^WOULD_DISPATCH $S1 "; then ok "S1 dry-run 打印 WOULD_DISPATCH"; else bad "S1 缺 WOULD_DISPATCH：$OUT"; fi
+# S1 只用于 dry-run 断言；留着它 ready 会占掉 S3 那轮的 cc 车道名额
+# （WF_MAX_PER_AGENT=1，哨兵会先派更早的 S1，S3 被 agent-busy 跳过）。
+hermes kanban --board "$TEST_BOARD" complete "$S1" \
+  --summary "S1 仅验证 dry-run，收掉避免占用后续真派名额" >/dev/null 2>&1 || true
 
 # ── S2：空 assignee 的 ready 卡不派 ──
 echo "── S2 空 assignee 不派 ──"
@@ -163,6 +174,10 @@ if echo "$OUT" | grep -q "^WOULD_DISPATCH $S2B "; then
 else
   bad "S2b cx- 卡未被纳入派单（前缀未生效）：$OUT"
 fi
+# 这张卡只为验证"过滤判定"存在，绝不能在后续真派轮次里被派给真 codex
+# （旧版不留神就会被 S3 那轮带出去，真调 codex exec）。立即收掉。
+hermes kanban --board "$TEST_BOARD" complete "$S2B" \
+  --summary "S2b 仅验证 dry-run 过滤，收掉避免后续真派" >/dev/null 2>&1 || true
 
 # ── S3：cc- 卡会派（假执行器被调用，calls 里有 tid）──
 echo "── S3 cc- 卡真派 ──"
@@ -228,6 +243,72 @@ OUT=$(WF_MAX_CONCURRENT=1 run_sentinel)
 S6_ST=$(card_status "$S6B")
 if echo "$OUT" | grep -q "SKIP global-limit"; then ok "S6 SKIP global-limit"; else bad "S6 缺 global-limit：$OUT"; fi
 if [[ "$S6_ST" == "ready" ]]; then ok "S6 排队卡保持 ready（未派）"; else bad "S6 排队卡被动了：$S6_ST"; fi
+
+# ── S7：同轮并行派单（两张卡时间窗必须重叠）──
+# 串行实现下第二张卡必须等第一张 worker 结束（FAKE_CLAUDE_SLEEP=5），两次
+# START 之差必然 >= 5s；并行实现下差异只来自 claim 开销，应在几百毫秒级。
+echo "── S7 同轮并行派单 ──"
+P7_BOARD="kit-p3-selftest-par-$$"
+hermes kanban boards create "$P7_BOARD" >/dev/null 2>&1 || true
+P7_STATE="$TMP/p7_state.json"
+P7_STATE_NATIVE="$(native_of "$P7_STATE")"
+P7A=$(hermes kanban --board "$P7_BOARD" create "S7 并行卡 A" --assignee cc-par 2>&1 \
+  | grep -oE 't_[0-9a-f]{8}' | head -1)
+P7B=$(hermes kanban --board "$P7_BOARD" create "S7 并行卡 B" --assignee cc-par 2>&1 \
+  | grep -oE 't_[0-9a-f]{8}' | head -1)
+: > "$CALL_LOG"
+OUT=$(CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$P7_BOARD" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  WF_MAX_CONCURRENT=2 WF_MAX_PER_AGENT=2 FAKE_CLAUDE_SLEEP=5 \
+  "$PY" scripts/card-sentinel.py --state "$P7_STATE_NATIVE" 2>&1)
+if echo "$OUT" | grep -q '^PARALLEL 2'; then
+  ok "S7 同一轮打印 PARALLEL 2（两张卡一起派出）"
+else
+  bad "S7 缺 PARALLEL 2：$OUT"
+fi
+P7_STARTS=$(grep '^START ' "$CALL_LOG" | awk '{print $2}' | sort -n)
+if [[ "$(printf '%s\n' "$P7_STARTS" | grep -c .)" -eq 2 ]]; then
+  P7_SPAN=$(printf '%s\n' "$P7_STARTS" | awk 'NR==1{a=$1} END{print $1-a}')
+  if [[ "$P7_SPAN" -le 4 ]]; then
+    ok "S7 两个 worker 启动时间差 ${P7_SPAN}s（串行实现必 >= 5s）"
+  else
+    bad "S7 worker 启动时间差 ${P7_SPAN}s，疑似仍串行"
+  fi
+else
+  bad "S7 START 记录条数不对：$P7_STARTS"
+fi
+hermes kanban boards rm "$P7_BOARD" >/dev/null 2>&1 || true
+
+# ── S8：板级互斥（两个哨兵同时扫同一块板，只许一个派单）──
+# 没有锁时实测会出现同一张卡被两个实例各派一次（verify-dual 板事故）。
+echo "── S8 板级互斥（tick-lock）──"
+P8_BOARD="kit-p3-selftest-lock-$$"
+hermes kanban boards create "$P8_BOARD" >/dev/null 2>&1 || true
+P8_STATE="$TMP/p8_state.json"
+P8_STATE_NATIVE="$(native_of "$P8_STATE")"
+P8=$(hermes kanban --board "$P8_BOARD" create "S8 互斥卡" --assignee cc-lock 2>&1 \
+  | grep -oE 't_[0-9a-f]{8}' | head -1)
+: > "$CALL_LOG"
+CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$P8_BOARD" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  WF_MAX_CONCURRENT=2 WF_MAX_PER_AGENT=2 FAKE_CLAUDE_SLEEP=6 \
+  "$PY" scripts/card-sentinel.py --state "$P8_STATE_NATIVE" > "$TMP/p8_a.log" 2>&1 &
+P8_PID=$!
+sleep 3
+OUT_B=$(CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$P8_BOARD" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
+  WF_MAX_CONCURRENT=2 WF_MAX_PER_AGENT=2 \
+  "$PY" scripts/card-sentinel.py --state "$P8_STATE_NATIVE" 2>&1)
+wait "$P8_PID" 2>/dev/null
+if echo "$OUT_B" | grep -q '^SKIP tick-lock'; then
+  ok "S8 第二个哨兵抢锁失败 → SKIP tick-lock"
+else
+  bad "S8 第二个哨兵未打印 SKIP tick-lock（锁未生效）：$OUT_B"
+fi
+P8_HITS=$(grep -c '^START ' "$CALL_LOG" 2>/dev/null || echo 0)
+if [[ "$P8_HITS" -eq 1 ]]; then
+  ok "S8 卡只被派一次（calls 命中 1 次）"
+else
+  bad "S8 卡被派 $P8_HITS 次（重复派单）"
+fi
+hermes kanban boards rm "$P8_BOARD" >/dev/null 2>&1 || true
 
 echo ""
 echo "═══ 结果：$PASS 通过 / $FAIL 失败 ═══"

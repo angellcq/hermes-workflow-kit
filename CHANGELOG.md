@@ -4,6 +4,64 @@
 
 ---
 
+## v5.0-P18（2026-12-03）— codex 车道跑通 + 双车道同轮并行派单（含板级互斥）
+
+**背景（芦哥指令：先测 codex 自动派单，再测 cc/cx 同步派发）**：codex 车道本身能跑通
+（测试卡 `t_26c3023d`：codex 收到完整 TASK.md → 改文件 → 提交 → 卡 done），但 3 个问题让
+"同步派发"这一档不可用：
+
+1. **codex 提交不了（沙箱只读 .git）**：codex `workspace-write` 沙箱把 `.git` 当只读，
+   worker 改完文件后 `git add -A` 报
+   `fatal: Unable to create '<repo>/.git/index.lock': Permission denied` ⇒ 卡能 done
+   （工作区有差异，产出校验通过）但**没有提交**，等于产出只存在工作区、随时可丢。
+   实测探针：`codex exec ... --add-dir <repo>/.git` 后 `git add+commit` 成功（`70a11e1 probe`）。
+2. **哨兵是串行的**：`WF_MAX_CONCURRENT=2` + `WF_MAX_PER_AGENT=1` 的语义是"cc/cx 两条车道
+   同时跑"，但实现上一张卡 `subprocess.run` 等到底，第二张必须排队（实测 cc 75s + cx 100s
+   串成 4 分钟），并发上限形同虚设。
+3. **两个哨兵同时扫同一块板会重复派单**：`hermes kanban claim` 不保证只有一个实例成功，
+   claim 前的状态检查也都是 ready ⇒ 同一张 cc 卡在 1 秒内被两个实例各派一次，两个 claude
+   并在同一个仓库里写（实测 verify-dual 板）。
+
+**改动**：
+
+- `scripts/dispatch-lane.sh`（codex 车道）：新增 `codex_git=()`；`<project_dir>/.git` 存在时
+  `--add-dir "$(py_native_path "$project_dir/.git")"`，调用改为
+  `"$CODEX_BIN" exec -s "$WF_CODEX_SANDBOX" "${codex_extra[@]}" "${codex_git[@]}" -C "$codex_dir" - < "$task_md"`。
+- `scripts/card-sentinel.py`：
+  · 派单改为**预算制 + 并行**：`slots = max_concurrent - len(running)`，每选中一张扣一个名额；
+    per-agent 名额把 running 与本批已选中的一起算（否则并行后一轮会把超上限的卡全派出去）；
+    判定循环只收集候选，循环结束 `ThreadPoolExecutor` 一次并行跑完，再按 rc 逐张更新 state。
+    日志新增 `PARALLEL N 张卡同时派单（max_concurrent=…, max_per_agent=…）`。
+  · 新增 `_acquire_tick_lock()`：`<state>.lock` 操作系统文件锁（Windows `msvcrt.locking`，
+    POSIX `fcntl.flock`），抢不到打印 `SKIP tick-lock` 后退出 0。**不用 PID 探活**——
+    Windows 上 `os.kill(pid, 0)` 会直接杀进程。
+- 测试卫生（本轮踩到的坑都固化成断言/注释）：
+  · `tests/test_sentinel.sh` 新增 **S7**（同轮并行：`PARALLEL 2` + 两个 worker 启动时间差 ≤4s，
+    串行实现必 ≥ `FAKE_CLAUDE_SLEEP=5`）与 **S8**（两哨兵同时扫同一板：一个 `SKIP tick-lock`、
+    卡只被派一次，按 `START` 行计次而不是按 tid 出现次数——TASK_MD 内容里也有 tid）；
+    fake claude 增加 `START <epoch> <pid>` 记录与可配 sleep；S1/S2b 卡断言后立即 `complete`
+    （否则会占掉 S3 那轮的 `max_per_agent=1` 名额 / 被后续真派轮次带去调真 codex）。
+  · `tests/test_dispatch_guards.sh`：测试板名改 `kit-p2-selftest-guards-$$`。`boards rm` 是
+    **归档**，归档板同名无法再 `create`（实测连锁 29 条断言全红：`board … is archived; refusing
+    to recreate its database`），固定板名会让「上一轮被杀」变成下一轮的假回归。
+
+**验证**：
+
+- codex 单车道上真机冒烟：卡 `t_26c3023d` → 18:38:42 `收尾：complete（produced：HEAD 6a81531 → d9630b8）`，
+  `hello.txt=cx-ok-183528`、`git log=d9630b8 cx smoke 183528`、仓库 `status` 空。
+- 双车道同轮（单哨兵，真 claude + 真 codex）：`PARALLEL 2` → 派单时刻 `19:51:45`（cc）/
+  `19:51:46`（cx，差 1 秒）→ 两张卡 `done`、两仓各自提交（`cf003c2 cc smoke` / `8a1ca98 cx smoke`）、
+  `status` 空、每张卡 `dispatch_count=1`、整轮 `elapsed=146s`（串行版实测 255s）。
+- 回归：`test_dispatch_guards.sh` **51 通过 / 0 失败**；`test_sentinel.sh` **18 通过 / 0 失败**；
+  `test_card_check.py` **10 tests OK**。
+
+**未做（按芦哥「部署统一进行」冻结）**：5 个项目 `.hermes/` 副本与 `$HERMES_HOME` 生效件未部署；
+重复哨兵 cron 的 `.sh` 版已停（P16 D2），但各项目哨兵仍是旧版（缺 stdin/rc/并行修复）；
+`t_cb5116ee` 已按实测验收关闭；本轮所有测试卡/仓/板已删除，未入库。
+
+---
+
+
 ## v5.0-P17（2026-12-03）— 审计卡放行：只读/核对型卡不再被产出校验熔断（D6=B）
 
 **背景（真机现象）**：守卫⑥唯一的产出信号是「HEAD / 工作区指纹有没有变」。只读/审计型卡

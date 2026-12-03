@@ -44,7 +44,11 @@ exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-TEST_BOARD="kit-p2-selftest-guards"
+TEST_BOARD="kit-p2-selftest-guards-$$"
+# 板名必须每次唯一：board rm 是「归档」，归档板同名无法再 create
+# （实测：上一轮被杀的 run 归档了 kit-p2-selftest-guards，下一轮
+#  claim 直接报 "board ... is archived; refusing to recreate its database"，
+#  29 条断言连锁全红——看着像代码回归，其实是板名复用）。
 # 临时目录必须每次唯一：固定路径 .test-tmp/guards 会让「上一轮被杀但残留的
 # dispatch-lane」继续往同一份 fake-claude.calls 追加，B11 的
 # 「claude 未被误调」断言就会读到别的卡（实测：--agent cc-backend-developer）残留行

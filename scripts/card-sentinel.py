@@ -11,7 +11,18 @@
     5. 熔断：fails[tid] >= WF_FAIL_FUSE → block(needs_input) + SKIP fused
     6. 并发：全局 running >= WF_MAX_CONCURRENT → SKIP global-limit；
        同 agent running >= WF_MAX_PER_AGENT → SKIP agent-busy
-    7. 通过 → bash scripts/dispatch-lane.sh <tid> <assignee> "<prompt>" <repo> <board>
+    7. 通过 → 本批候选；候选集在循环结束后**并行**交给 dispatch-lane.sh
+       （同一块板同时只允许一个哨兵实例：板级文件锁，见 _acquire_tick_lock）
+
+为什么派单要并行：WF_MAX_CONCURRENT=2 + WF_MAX_PER_AGENT=1 的语义就是
+"cc 与 cx 两条车道可以同时跑"。原实现串行 subprocess.run，第二张卡必须等
+第一张 worker 跑完（实测 cc 卡 75s + cx 卡 100s 串成 4 分钟），并发上限形同
+虚设。并行后同一轮就能把 cc/cx 各一张同时派出去。
+
+为什么必须有板级锁：两个哨兵实例同时 list 时都会看到同一张 ready 卡，
+claim 前的状态检查也都是 ready，于是同一张卡被派两次（实测 verify-dual 板：
+cc 卡 1 秒内被两条哨兵各派一次，两个 claude 并在同一个仓库里写）。
+`hermes kanban claim` 不保证"只有一个人 claim 成功"，互斥只能加在哨兵之间。
 
 两条铁律的落点：
 
@@ -41,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from wf_common import env, find_hermes, load_config, loads_tolerant
@@ -254,6 +266,40 @@ def dispatch_card(tid: str, assignee: str, board: str, prompt: str,
         return 2
 
 
+def _acquire_tick_lock(lock_path: str):
+    """板级互斥：同一块板同一时刻只允许一个哨兵实例派单。
+
+    返回持有中的文件句柄（须活到进程结束，关闭即释放），抢不到返回 None。
+    用操作系统文件锁而不是 PID 探活：进程崩溃时内核自动释放；而
+    os.kill(pid, 0) 在 Windows 上不是探活，是直接杀进程，绝不能用。
+    """
+    fh = open(lock_path, "a+", encoding="utf-8")
+    try:
+        # 内容仅供排错（谁持锁），互斥靠锁本身
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(" ")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()} {iso_now()}\n")
+        fh.flush()
+    except OSError:
+        pass
+    return fh
+
+
 def _int_env(name: str, default: int, cfg: dict) -> int:
     raw = env(name, str(default), cfg=cfg)
     try:
@@ -308,6 +354,16 @@ def main(argv: list[str]) -> int:
         except OSError as exc:
             print(f"ERROR 环境错误：state 目录不可写 {sp}：{exc}")
             return EXIT_ENV
+        # 板级互斥：两个哨兵同时扫同一块板 → 同一张 ready 卡被派两次
+        # （claim 不保证唯一成功，实测 verify-dual 板双派）。抢不到锁直接
+        # 退出，不是错误——另一实例正在干这轮的活。
+        tick_lock = _acquire_tick_lock(sp + ".lock")
+        if tick_lock is None:
+            print(f"SKIP tick-lock（另一哨兵实例正在派这块板：{sp}.lock）")
+            print("TICK_SUMMARY dispatched=0 skipped=0 total_ready=0")
+            return EXIT_OK
+    else:
+        tick_lock = None
 
     state = load_state(sp)
     cards = load_cards(board, cfg)  # EnvError → exit 2
@@ -318,6 +374,10 @@ def main(argv: list[str]) -> int:
     dispatched = 0
     skipped = 0
     total_ready = 0
+    # 本轮并发预算：已在跑的占用名额，剩下的是本批可派张数。
+    slots = max(0, max_concurrent - len(running))
+    picked_per_agent: dict[str, int] = {}
+    candidates: list[tuple[str, str, str, str, str, int]] = []
 
     for card in cards:
         tid = str(card.get("id") or "")
@@ -367,41 +427,68 @@ def main(argv: list[str]) -> int:
                 block_fused(board, tid, fail_n, cfg)
             continue
 
-        # ── 判定 6：并发上限 ──
-        if len(running) >= max_concurrent:
+        # ── 判定 6：并发上限（预算制）──
+        # 名额 = 全局上限 - 已在跑的；本批每选中一张就扣一个名额，否则并行
+        # 之后一轮会把超过上限的卡全派出去。per-agent 同理：running 里的 +
+        # 本批已选中的一起算。
+        if slots <= 0:
             print("SKIP global-limit")
             skipped += 1
             continue
         agent_running = sum(
             1 for c in running
             if str(c.get("assignee") or "").strip() == assignee)
-        if agent_running >= max_per_agent:
+        picked_agent = picked_per_agent.get(assignee, 0)
+        if agent_running + picked_agent >= max_per_agent:
             print(f"SKIP {tid} agent-busy")
             skipped += 1
             continue
 
-        # ── 判定 7：派单 ──
+        # ── 判定 7：入选本批（dry-run 只打印，真跑先收集，循环后并行派）──
+        slots -= 1
+        picked_per_agent[assignee] = picked_agent + 1
         if args.dry_run:
             print(f"WOULD_DISPATCH {tid} {assignee}")
             dispatched += 1
             continue
+        candidates.append((tid, assignee, build_prompt(card, tid),
+                           resolve_workdir(card),
+                           str(card.get("workspace_kind") or ""), fail_n))
 
-        rc = dispatch_card(tid, assignee, board,
-                           build_prompt(card, tid), resolve_workdir(card),
-                           ws_kind=str(card.get("workspace_kind") or ""))
-        dispatched += 1
-        if rc == 0:
-            # 成功：清失败计数与冷却（连续失败才熔断，成功即归零）
-            state["fails"].pop(tid, None)
-            state["cooldown"].pop(tid, None)
-            state["dispatched_total"] += 1
-        else:
-            # 1/3 = 产出校验未通过 / 守卫拒绝；其他（含 2）= 参数或环境错误
-            # —— 都计一次失败并进冷却，防止下轮立即重派打转。
-            if rc not in (1, 3):
-                print(f"ERROR {tid} dispatch-lane rc={rc} (unexpected), counted as fail")
-            state["fails"][tid] = fail_n + 1
-            state["cooldown"][tid] = now + cooldown_s
+    # ── 并行派单：块内每张卡的 dispatch-lane 各占一个线程 ──
+    if candidates:
+        print(f"PARALLEL {len(candidates)} 张卡同时派单"
+              f"（max_concurrent={max_concurrent}, max_per_agent={max_per_agent}）")
+
+        def _run(item):
+            tid, assignee, prompt, workdir, ws_kind, _fail_n = item
+            return dispatch_card(tid, assignee, board, prompt, workdir,
+                                 ws_kind=ws_kind)
+
+        with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+            results = list(pool.map(_run, candidates))
+
+        for (tid, _assignee, _prompt, _workdir, _ws_kind, fail_n), rc in zip(
+                candidates, results):
+            dispatched += 1
+            if rc == 0:
+                # 成功：清失败计数与冷却（连续失败才熔断，成功即归零）
+                state["fails"].pop(tid, None)
+                state["cooldown"].pop(tid, None)
+                state["dispatched_total"] += 1
+            else:
+                # 1/3 = 产出校验未通过 / 守卫拒绝；其他（含 2）= 参数或环境错误
+                # —— 都计一次失败并进冷却，防止下轮立即重派打转。
+                if rc not in (1, 3):
+                    print(f"ERROR {tid} dispatch-lane rc={rc} (unexpected), counted as fail")
+                state["fails"][tid] = fail_n + 1
+                state["cooldown"][tid] = now + cooldown_s
+
+    if tick_lock is not None:
+        try:
+            tick_lock.close()
+        except OSError:
+            pass
 
     if not args.dry_run:
         state["board"] = board

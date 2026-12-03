@@ -389,8 +389,18 @@ EOF
       codex_extra=(-c sandbox_workspace_write.exclude_slash_tmp=true
                    -c sandbox_workspace_write.exclude_tmpdir_env_var=true)
     fi
+    # 【实测缺陷 2026-12-03】workspace-write 沙箱默认把 .git 当只读：codex 能改
+    # 工作区文件，但 git add/commit 报
+    #   fatal: Unable to create '.../.git/index.lock': Permission denied
+    # → 卡要求"改完提交"时 codex 只能交回未提交的工作区改动（虽然守卫⑥按工作区
+    # 差异仍判 produced，但卡片与提交链是断的）。--add-dir 显式把 .git 加进可写根
+    # 后实测提交成功（probe 仓 70a11e1、status 干净）。.git 不存在（非仓库）就不传。
+    local codex_git=()
+    if [[ -e "$project_dir/.git" ]]; then
+      codex_git=(--add-dir "$(py_native_path "$project_dir/.git")")
+    fi
     log "派单 [task=$task_id lane=codex agent=$agent_name board=$BOARD workdir=$project_dir sandbox=$WF_CODEX_SANDBOX]"
-    "$CODEX_BIN" exec -s "$WF_CODEX_SANDBOX" "${codex_extra[@]}" -C "$codex_dir" - < "$task_md"
+    "$CODEX_BIN" exec -s "$WF_CODEX_SANDBOX" "${codex_extra[@]}" "${codex_git[@]}" -C "$codex_dir" - < "$task_md"
     worker_rc=$?
   else
     # TASK.md 在 mktemp 的 MSYS 路径下（/tmp/tmp.XXX），原生 claude 不认这个

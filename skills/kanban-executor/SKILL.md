@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.1.18
+version: 1.1.19
 platforms: [windows, linux, macos]
 ---
 
@@ -715,6 +715,27 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     `audit skip：…` 进卡摘要留痕；dispatch-lane 还会在 TASK.md 加「## 审计卡模式」段明确
     「不要为了凑产出而改文件」——不写这段 worker 会硬造一个改动，把只读卡变成修改卡。
     绝不允许把「零改动也算完成」整体放宽（那会放过所有假 done）：无标记的普通卡零产出仍判 EMPTY（B4）。
+33. **codex `workspace-write` 沙箱默认 `.git` 只读，不修就"卡 done 但没提交"**：worker 改完文件后
+    `git add -A` 报 `fatal: Unable to create '<repo>/.git/index.lock': Permission denied`，而守卫⑥
+    只看工作区差异 ⇒ 判 produced ⇒ 卡 done，产出却只躺在工作区（随时可丢、也没进审计链）。
+    修法（已在 `scripts/dispatch-lane.sh` codex 分支）：`<project_dir>/.git` 存在时追加
+    `--add-dir "$(py_native_path "$project_dir/.git")"`。验收 codex 卡必须同时看 `git log`，
+    不能只看 status=done（探针实测：加 `--add-dir` 后 commit 成功 `70a11e1 probe`）。
+34. **哨兵派单是并行的（预算制），并发参数才有意义**：`WF_MAX_CONCURRENT=2` + `WF_MAX_PER_AGENT=1`
+    的语义是"cc/cx 两车道同时跑"，串行实现会让第二张卡等第一张 worker 跑完（实测 75s+100s 串成
+    4 分钟）。现在判定循环只收集候选（名额 = 上限 − 已在跑，per-agent 名额含本批已选中），
+    循环后 `ThreadPoolExecutor` 并行派，日志有 `PARALLEL N 张卡同时派单`。
+    别把"派单返回慢"当成故障：并行派单本来就要等最慢的那张卡收尾。
+35. **同一块板只许一个哨兵实例派单（板级文件锁）**：两个实例同时 `list` 都看到同一张 ready 卡，
+    `hermes kanban claim` 又不保证唯一成功 ⇒ 同一张卡被派两次、两个 worker 并在同一仓库写
+    （实测 verify-dual 板：cc 卡 1 秒内双派）。`card-sentinel.py` 现用 `<state>.lock` 操作系统
+    文件锁（Windows `msvcrt.locking` / POSIX `fcntl.flock`），抢不到打印 `SKIP tick-lock` 退出 0
+    ——**这不是错误**，别当故障排。**绝不能用 `os.kill(pid, 0)` 探活**：Windows 上它会直接杀进程。
+36. **看板测试卫生三条（都实测造成过假红/真副作用）**：① 测试板名必须带 `$$`——`boards rm` 是归档，
+    归档板同名无法再 `create`（`board … is archived; refusing to recreate its database`，曾连锁
+    29 条断言全红假回归）；② 只做 dry-run 断言的卡（S1/S2b）要立即 `complete` 收掉——它们留在
+    ready 会占掉后续真派轮次的 `max_per_agent=1` 名额，甚至被带去**真调 codex**；③ 数"派了几次"
+    要按 fake 执行器的 `START` 行计数，别按 tid 出现次数（TASK.md 内容里也有 tid，一次派单会命中两行）。
 
 
 
