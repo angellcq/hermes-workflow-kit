@@ -41,7 +41,11 @@ WF_BOARD="${WF_BOARD:-}"
 # 车道前缀（逗号分隔）。cc- → claude 车道，cx- → codex 车道。
 # 哨兵只派带这些前缀的卡，本脚本按前缀分派执行器——前缀即车道。
 WF_AGENT_PREFIX="${WF_AGENT_PREFIX:-cc-,cx-}"
-WF_CLAUDE_ARGS="${WF_CLAUDE_ARGS:---allowedTools Bash,Read,Write,Edit,MultiEdit,Grep,Glob}"
+# 【实测 2026-12-03】Windows 上 claude-code 的 shell 工具叫 PowerShell（不是
+# Bash），只列 Bash 等于一个 shell 都没授权：`git add/commit` 全落"requires
+# approval" 审批墙，而 -p 非交互模式没人能批 → worker 空转/委派子 agent 后挂死。
+# 两个名字都列上（Bash 给 git-bash/Linux 侧的机器），PowerShell 给本机。
+WF_CLAUDE_ARGS="${WF_CLAUDE_ARGS:---allowedTools Bash,PowerShell,Read,Write,Edit,MultiEdit,Grep,Glob}"
 WF_MAX_OUTPUT_TOKENS="${WF_MAX_OUTPUT_TOKENS:-32000}"
 WF_PYTHON="${WF_PYTHON:-}"
 WF_HERMES="${WF_HERMES:-hermes}"
@@ -224,6 +228,37 @@ main() {
     return 3
   fi
 
+  # ═══ 守卫③b：以 claim 解析出的工作目录为准 ═══
+  # `hermes kanban claim` 会把真实工作目录解析出来打印 `Workspace: <path>`
+  # （worktree 卡在这一步才创建工作树，scratch 卡得到板专属 scratch 目录）。
+  # caller 传进来的 project_dir 只是仓库根：worktree/scratch 卡按它干活会
+  # 改错仓（实测 t_cb5116ee 的 worktree 早已不存在，派单仍会在套件仓根跑，
+  # 且快照取的是错的树 → 判定必错）。dir/worktree 卡一律以 claim 解析为准；
+  # legacy scratch 卡的 claim 目录是现建的空目录，仍沿用 caller 的仓库根。
+  local claim_ws="" ws_kind="${WF_CARD_WORKSPACE_KIND:-}"
+  claim_ws="$(printf '%s\n' "$claim_out" | sed -n 's/^Workspace:[[:space:]]*//p' | tail -1 | tr -d '\r')"
+  if [[ -n "$claim_ws" && "$claim_ws" != "$project_dir" ]]; then
+    # 只认 dir / worktree（或确实带 .git 的树）：legacy 卡 kind 为空 = scratch，
+    # claim 会给它现建一个**空**目录，把 worker 扔进去等于零产出。
+    if [[ "$ws_kind" == "dir" || "$ws_kind" == "worktree" || -e "$claim_ws/.git" ]]; then
+      if [[ -d "$claim_ws" ]]; then
+        log "工作目录以 claim 解析为准：$claim_ws（caller 传入：$project_dir）"
+        project_dir="$claim_ws"
+      else
+        warn "claim 报的工作目录不存在：$claim_ws，回退 caller 传入的 $project_dir"
+      fi
+    else
+      log "claim 解析：$claim_ws（kind=${ws_kind:-未声明}/scratch）→ 沿用 caller 的 $project_dir"
+    fi
+  fi
+  if [[ ! -d "$project_dir" ]]; then
+    err "工作目录不存在：$project_dir —— 拒绝派单（worker 会改错仓或立刻失败）"
+    "$WF_HERMES" kanban --board "$BOARD" block "$task_id" \
+      "派单工作目录不存在：$project_dir" >/dev/null 2>&1 || true
+    "$WF_HERMES" kanban --board "$BOARD" reclaim "$task_id" >/dev/null 2>&1 || true
+    return 2
+  fi
+
   # ═══ 守卫④：派单前快照 ═══
   # 路径先过 native_path 转换（git-bash 的 /d/tmp 传给原生 python 会
   # chdir 失败 NotADirectoryError——转换在 python 侧 wf_common.native_path 做）。
@@ -248,23 +283,21 @@ main() {
   local tmpdir task_md
   tmpdir="$(mktemp -d)"
   task_md="$tmpdir/TASK.md"
-  cat > "$task_md" <<EOF
-# 任务
-
-$prompt
-
-## 角色
-$agent_name
-
-## 车道
-$lane —— $lane_hint
-
-## 工作目录
-$project_dir
-
-## 任务卡
-$task_id（板：$BOARD）
+  # 【实测缺陷 2026-12-03】原来用未加引号的 heredoc（<<EOF）写 TASK.md：正文与
+  # 静态约束里的反引号会被 bash 当命令替换执行——实测每次派单都会去跑一次
+  # 「hermes」（无子命令 → 起 TUI → NoConsoleScreenBufferError 整段 traceback）
+  # 和「A && B」里的 A（line 286: A: command not found），且卡正文里带反引号
+  # 就是任意命令注入。改成 printf 传值 + 引号 heredoc 写静态段，正文一字不展开。
+  {
+    printf '# 任务\n\n%s\n\n## 角色\n%s\n\n## 车道\n%s —— %s\n\n## 工作目录\n%s\n\n## 任务卡\n%s（板：%s）\n\n' \
+      "$prompt" "$agent_name" "$lane" "$lane_hint" "$project_dir" "$task_id" "$BOARD"
+    cat <<'EOF'
+## 执行约束
+- 需求正文已在上文，不必（也无法）去查看板：「hermes」CLI 在 -p 非交互模式下会撞审批墙。
+- 命令用 shell 工具直接跑（Windows 上是 PowerShell 工具）；不要写「A && B」这种链式命令，
+  会被判定"含多个操作需人工批准"而卡死——一条一条执行。
 EOF
+  } > "$task_md"
 
   # ═══ 守卫⑤：默认注入工具白名单 + 输出上限 ═══
   # WF_CLAUDE_ARGS 默认 --allowedTools 逗号分隔（空格分隔无效！实测空格写法
@@ -327,11 +360,27 @@ EOF
     "$CODEX_BIN" exec -s "$WF_CODEX_SANDBOX" "${codex_extra[@]}" -C "$codex_dir" - < "$task_md"
     worker_rc=$?
   else
+    # TASK.md 在 mktemp 的 MSYS 路径下（/tmp/tmp.XXX），原生 claude 不认这个
+    # 形态：实测它先 Read /tmp/... 报 File does not exist，再 Glob %TEMP% 才
+    # 找到，白烧 5+ 轮。喂给 worker 的必须是原生路径。
+    local task_md_native
+    task_md_native="$(py_native_path "$task_md")"
+    # 【实测缺陷 2026-12-03】原实现只把 project_dir 写进 TASK.md，进程 cwd 仍
+    # 是调用者（cron/哨兵）的目录——claude 的写入范围 = 会话工作目录，于是
+    # 要么被权限墙挡，要么在错的仓库里改文件、快照对比的却是另一个树。
+    # 必须真 cd 进工作目录再起 worker。
     log "派单 [task=$task_id lane=claude agent=$agent_name board=$BOARD workdir=$project_dir]"
-    "$CLAUDE_BIN" -p "读 $task_md 并执行。完成后输出修改文件清单与 diff 摘要。" \
-      $WF_CLAUDE_ARGS \
-      "${agent_flag[@]}" "${perm_flag[@]}" \
-      --output-format json
+    # --add-dir 把 TASK.md 所在临时目录加进可访问范围：worker 的 cwd 现在是
+    # 项目目录，"只允许访问会话工作目录"的限制会让它读不到 %TEMP% 里的
+    # TASK.md（实测会先 Read 失败再 Glob 到处翻，白烧轮次）。
+    local add_dir=("--add-dir" "$(py_native_path "$tmpdir")")
+    ( cd "$project_dir" && \
+      "$CLAUDE_BIN" -p "读 $task_md_native 并严格执行。完成后输出修改文件清单与 diff 摘要。" \
+        "${add_dir[@]}" \
+        $WF_CLAUDE_ARGS \
+        "${agent_flag[@]}" "${perm_flag[@]}" \
+        --output-format json
+    )
     worker_rc=$?
   fi
 

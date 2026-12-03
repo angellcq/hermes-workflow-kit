@@ -43,7 +43,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from wf_common import env, find_hermes, load_config
+from wf_common import env, find_hermes, load_config, loads_tolerant
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
@@ -56,8 +56,46 @@ DEFAULT_COOLDOWN_SECONDS = 300
 
 DISPATCH_PROMPT = "请按任务卡 {tid} 的 TASK.md 执行；完成后提交并打印改动清单。"
 
+# 正文内联上限：卡正文要经 bash 参数传给 dispatch-lane 再写进 TASK.md，
+# Windows CreateProcess 命令行上限 32767 字符，留足余量取 6000。
+MAX_PROMPT_CHARS = 6000
+
 EXIT_OK = 0
 EXIT_ENV = 2
+
+
+def build_prompt(card: dict, tid: str) -> str:
+    """把卡标题 + 正文编成派单提示词。
+
+    【实测缺陷 T-KIT-P5A】原实现恒用 DISPATCH_PROMPT —— worker 拿到的
+    唯一指令是"请按任务卡 {tid} 的 TASK.md 执行"，而 dispatch-lane 写出的
+    TASK.md 里也只有这一句，正文从未到过 worker。claude 只能到处翻 DB/
+    翻 .hermes/tasks 找需求，几百秒零产出被守卫⑥判 EMPTY 反复熔断。
+    worker 无法访问看板（-p 非交互下 hermes CLI 会撞审批墙），正文必须内联。
+    """
+    title = str(card.get("title") or "").strip()
+    body = str(card.get("body") or "").strip()
+    if not body:
+        return DISPATCH_PROMPT.format(tid=tid)
+    if len(body) > MAX_PROMPT_CHARS:
+        body = body[:MAX_PROMPT_CHARS] + "\n\n…（正文过长已截断，完整内容见看板卡）"
+    head = f"任务卡 {tid}：{title}" if title else f"任务卡 {tid}"
+    return f"{head}\n\n{body}\n\n完成后提交并打印改动清单。"
+
+
+def resolve_workdir(card: dict) -> str:
+    """派单工作目录：卡上的 workspace dir 优先，否则套件仓根。
+
+    【实测缺陷】原实现恒传 REPO_ROOT，卡上 `--workspace dir:...` 被忽略，
+    worker 在自己仓库里改文件、卡要求的目标文件在工作目录外 → 干不出来
+    还被判零产出。kanban list --json 已返回 workspace_kind/workspace_path，
+    无需额外查库。
+    """
+    kind = str(card.get("workspace_kind") or "").strip()
+    path = str(card.get("workspace_path") or "").strip()
+    if kind == "dir" and path and os.path.isdir(path):
+        return path
+    return REPO_ROOT
 
 
 class EnvError(Exception):
@@ -135,7 +173,8 @@ def load_cards(board: str, cfg: dict) -> list[dict]:
             f"{proc.stderr.decode('utf-8', errors='replace').strip()[:200]}"
         )
     try:
-        data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+        # 容忍 hermes 往 stdout 夹带的 update 提示行（见 wf_common.loads_tolerant）
+        data = loads_tolerant(proc.stdout.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
         raise EnvError(f"hermes kanban list --json 输出不是合法 JSON：{exc}")
     if isinstance(data, dict):
@@ -171,21 +210,32 @@ def block_fused(board: str, tid: str, fail_n: int, cfg: dict) -> None:
               f"{tail[-1] if tail else f'rc={proc.returncode}, 无输出'}")
 
 
-def dispatch_card(tid: str, assignee: str, board: str, cfg: dict) -> int:
+def dispatch_card(tid: str, assignee: str, board: str, prompt: str,
+                  workdir: str, ws_kind: str = "") -> int:
     """调派单器。返回 dispatch-lane.sh 退出码（0/1/3/其他，语义见其文件头）。
 
     不设 timeout：worker（claude -p）可能跑很久，串行等待是设计行为。
     路径铁律：dispatch-lane.sh 与 repo 都过原生归一（SCRIPT_DIR 由
     __file__ 派生，已是原生形态；REPO_ROOT 同理）。
+    stdin=DEVNULL 是硬要求：cron 以关闭句柄启动本脚本时，子进程继承无效
+    stdin 会让 CreateProcess 报 [WinError 6] 句柄无效（实测 682 行 tick.log
+    里 359 行 rc=1 全是这个）。
+    ws_kind 经环境变量传给派单器：派单器要用 claim 解析出的工作目录覆盖
+    caller 传的仓库根，但必须知道卡是 dir/worktree 还是 legacy scratch
+    （scratch 的 claim 目录是现建的空目录，不能当工作目录）。
     """
     bash = shutil.which("bash") or "bash"
     script = os.path.join(SCRIPT_DIR, "dispatch-lane.sh")
-    prompt = DISPATCH_PROMPT.format(tid=tid)
+    child_env = dict(os.environ)
+    if ws_kind:
+        child_env["WF_CARD_WORKSPACE_KIND"] = ws_kind
     try:
         proc = subprocess.run(
-            [bash, script, tid, assignee, prompt, REPO_ROOT, board],
+            [bash, script, tid, assignee, prompt, workdir, board],
+            stdin=subprocess.DEVNULL,
             stdout=None,
             stderr=None,
+            env=child_env,
         )
         return proc.returncode
     except OSError as exc:
@@ -325,7 +375,9 @@ def main(argv: list[str]) -> int:
             dispatched += 1
             continue
 
-        rc = dispatch_card(tid, assignee, board, cfg)
+        rc = dispatch_card(tid, assignee, board,
+                           build_prompt(card, tid), resolve_workdir(card),
+                           ws_kind=str(card.get("workspace_kind") or ""))
         dispatched += 1
         if rc == 0:
             # 成功：清失败计数与冷却（连续失败才熔断，成功即归零）

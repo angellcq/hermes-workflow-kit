@@ -7,6 +7,7 @@ card_check.py 与后续 P3 哨兵共用。同一个量只能有一处实现：
 T-KIT-P2 任务卡 §2.1。"""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -129,6 +130,40 @@ def find_hermes(cfg=None) -> str:
             return p
 
     return explicit or which or "hermes"
+
+
+def loads_tolerant(text: str):
+    """解析 hermes CLI 的 JSON 输出，容忍前后夹带的非 JSON 噪音行。
+
+    【实测缺陷 2026-12-03】本机 hermes 每次调用都会往 **stdout** 打
+    "hermes: a source update could not be finished automatically ..." 一类的
+    提示（陈旧 update 锁残留）。直接 json.loads(stdout) 会被第一行噪音打崩：
+    哨兵整轮 raise EnvError → exit 2 → 该板自动派单静默全停，而 cron 只看
+    包装壳退出码 → 假绿。解析器必须自己找 JSON 起点，而不是指望 CLI 干净。
+
+    返回解析出的对象；找不到可解析的 JSON 时抛 json.JSONDecodeError。
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    # 只在「行首是 [ 或 {」的位置尝试：噪音行里可能夹着 [1m] 一类片段
+    # （模型名 group/glm5.3-flash[1m]），从任意 [ 起 raw_decode 会把它
+    # 误解析成 [1] 并当作卡列表返回——比直接报错更隐蔽。
+    for line in text.splitlines():
+        s = line.lstrip()
+        if not s or s[0] not in "[{":
+            continue
+        try:
+            obj, _end = decoder.raw_decode(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, (list, dict)):
+            return obj
+    raise json.JSONDecodeError(
+        f"输出里找不到合法 JSON（前 200 字：{text[:200]!r}）", text[:200], 0
+    )
 
 
 # 供 bash 侧调用：python wf_common.py native_path /d/tmp

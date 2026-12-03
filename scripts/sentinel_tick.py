@@ -111,7 +111,10 @@ def main(argv: list[str]) -> int:
     rc = 1
     stdout_text = ""
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+        # stdin=DEVNULL 是硬要求：cron 以关闭/无效句柄启动本脚本时，
+        # 子进程继承它会让 CreateProcess 抛 [WinError 6] 句柄无效。
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=7200)
         rc = proc.returncode
         stdout_text = proc.stdout.decode("utf-8", errors="replace")
@@ -137,8 +140,10 @@ def main(argv: list[str]) -> int:
     if rc == 0 and not args.dry_run:
         update_state_meta()
 
-    # 退出码 0 恒为正常（内部异常也返回 0，避免 cron 报警噪音）
-    return 0
+    # 退出码必须如实透传：曾经"内部异常也 return 0（避免 cron 报警噪音）"，
+    # 结果 cron 每轮 ok、包装壳还照写全局心跳 → 该板哨兵早已 WinError 6 死掉，
+    # 看板巡检却是假绿（2026-12-03 实测 359 行 rc=1 全被吞）。宁可让 cron 报红。
+    return rc
 
 
 if __name__ == "__main__":

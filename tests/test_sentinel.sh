@@ -89,12 +89,16 @@ cleanup_env() {
 trap cleanup_env EXIT
 
 # 建卡：--assignee 可选；stdout = 卡号
+# 卡号抽取用正则：hermes 会往 stdout 夹带 "source update ..." 提示行，
+# awk '{print $2}' 会把噪音当卡号（实测 2026-12-03）。
 new_card() {
   local title="$1" assignee="${2:-}"
   if [[ -n "$assignee" ]]; then
-    hermes kanban --board "$TEST_BOARD" create "$title" --assignee "$assignee" 2>/dev/null | awk '{print $2}'
+    hermes kanban --board "$TEST_BOARD" create "$title" --assignee "$assignee" 2>/dev/null \
+      | grep -oE 't_[0-9a-f]{8}' | head -1
   else
-    hermes kanban --board "$TEST_BOARD" create "$title" 2>/dev/null | awk '{print $2}'
+    hermes kanban --board "$TEST_BOARD" create "$title" 2>/dev/null \
+      | grep -oE 't_[0-9a-f]{8}' | head -1
   fi
 }
 
@@ -178,7 +182,7 @@ echo "── S4 冷却生效 + claimed 可见 ──"
 S4_BOARD="kit-p3-selftest-cd-$$"
 hermes kanban boards create "$S4_BOARD" >/dev/null 2>&1 || true
 S4_RAW=$(hermes kanban --board "$S4_BOARD" create "S4 冷却卡" --assignee cc-lane 2>&1)
-S4=$(printf '%s' "$S4_RAW" | awk '{print $2}')
+S4=$(printf '%s' "$S4_RAW" | grep -oE 't_[0-9a-f]{8}' | head -1)
 if [[ "$S4" == t_* ]]; then
   : # 卡号正常
 else

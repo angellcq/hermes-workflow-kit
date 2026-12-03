@@ -31,6 +31,40 @@ import sys
 import time
 from pathlib import Path
 
+
+def _loads_tolerant(text: str):
+    """解析 hermes CLI 的 JSON 输出，容忍前后夹带的非 JSON 噪音行。
+
+    【实测缺陷 2026-12-03】本机 hermes 每次调用都会往 **stdout** 打
+    "hermes: a source update could not be finished automatically ..." 一类提示
+    （陈旧 update 锁残留）。直接 json.loads(stdout) 被第一行噪音打崩 →
+    monitor 每轮只输出 WATCHDOG_ERROR kanban_list bad_json，巡检形同停摆。
+
+    不复用 wf_common.loads_tolerant：本文件是**单文件**部署件（bootstrap 只拷
+    kanban-watchdog.py 到 $HERMES_HOME/scripts/），依赖同目录模块会在全局侧
+    ImportError。宁可重复这 15 行。
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    # 只在「行首是 [ 或 {」处尝试：噪音行里可能夹 [1m] 一类片段
+    # （模型名 group/glm5.3-flash[1m]），从任意 [ 起解析会误得 [1]。
+    for line in text.splitlines():
+        s = line.lstrip()
+        if not s or s[0] not in "[{":
+            continue
+        try:
+            obj, _end = decoder.raw_decode(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, (list, dict)):
+            return obj
+    raise json.JSONDecodeError(
+        f"输出里找不到合法 JSON（前 200 字：{text[:200]!r}）", text[:200], 0
+    )
+
 # ── 阈值（秒），可用环境变量覆盖 ──────────────────────────────
 IN_PROGRESS_TIMEOUT = int(os.environ.get("KANBAN_WATCHDOG_TIMEOUT", 8 * 3600))
 LANE_LOG_STALE = int(os.environ.get("KANBAN_WATCHDOG_LANE_STALE", 2 * 3600))
@@ -122,7 +156,7 @@ def board_lines(board: str | None) -> list[str]:
     if out.returncode != 0:
         return [f"WATCHDOG_ERROR kanban_list exit={out.returncode}"]
     try:
-        tasks = json.loads(out.stdout)
+        tasks = _loads_tolerant(out.stdout)
     except json.JSONDecodeError:
         return ["WATCHDOG_ERROR kanban_list bad_json"]
 
@@ -138,7 +172,7 @@ def board_lines(board: str | None) -> list[str]:
             capture_output=True, text=True, timeout=CLI_TIMEOUT,
         )
         if assignees_out.returncode == 0:
-            for a in json.loads(assignees_out.stdout):
+            for a in _loads_tolerant(assignees_out.stdout):
                 if a.get("name") and a.get("on_disk"):
                     real_profiles.add(a["name"])
         # 空 on_disk 名单 = 本机无真实 profile，判据三自然全不命中，无需特判

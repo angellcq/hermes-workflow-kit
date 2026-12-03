@@ -4,6 +4,54 @@
 
 ---
 
+## v5.0-P16（2026-12-03）— 自动派单「报错」根因收口：worker 拿不到正文 / 不在卡目录干活 / 假绿
+
+**背景（芦哥反馈「自动派单有报错」）**：先复现再修，全部有实测证据。真正的故障不是模型、不是
+`ANTHROPIC_BASE_URL`（18788 未监听但 3425 可达，`claude -p` 单独跑正常），而是派单链路三处硬缺陷：
+
+1. **卡正文从来没进 worker**：`card-sentinel.py` 只把一句 `build_prompt()` 交给 `dispatch-lane.sh`，
+   TASK.md 里没有需求正文；worker 只好自己去找看板——而 `hermes` CLI 在 `-p` 非交互下撞审批墙
+   （`This PowerShell command contains multiple operations. The following part requires approval`），
+   于是死循环翻 `kanban.db`、Grep 卡号，391 秒后零产出被判 EMPTY（`t_cb5116ee` 两次熔断就是这个）。
+2. **worker 不在卡目录干活**：`dispatch-lane.sh` 全程没有 `cd`，继承 cron/哨兵的 cwd；卡上的
+   `--workspace dir:...` 被丢弃，claim 已解析出 `Workspace:` 也没人用。
+3. **哨兵 rc 被吞成 0**：`sentinel_tick.py` 的 `subprocess.run` 缺 `stdin=`，cron 以关闭句柄跑即
+   `[WinError 6] 句柄无效`，异常被 `except` 吞后 `return 0`，包装壳照 touch 全局心跳 → cron 显示 ok、
+   该板哨兵实际已死（`report-changes-in-detail` 的 tick.log 682 行里 359 行 rc=1 与此交替）。
+
+另有一个**次生 Bug 在修复过程中暴露**：TASK.md 用未加引号的 heredoc（`<<EOF`）写入，正文与静态约束里的
+反引号被 bash 当命令替换**执行**——每轮派单都次生一次 `hermes`（无子命令 → 起 TUI →
+`NoConsoleScreenBufferError` 整段 traceback）和 `A: command not found`，且卡正文带反引号即**任意命令注入**。
+
+- `scripts/card-sentinel.py`：`build_prompt()` 把卡标题+正文拼进任务提示；`dispatch_card()` 新增
+  `ws_kind` 参数（经 `WF_CARD_WORKSPACE_KIND` 传给车道）；`load_cards()` 改用 `loads_tolerant`，
+  CLI 噪音落 stdout 不再让整轮 `EnvError exit 2`。
+- `scripts/wf_common.py`：新增 `loads_tolerant(text)`——先 `json.loads`，失败再逐行、仅行首为 `[`/`{`
+  处 `raw_decode`（不能从任意 `[` 起解析：`group/glm5.3-flash[1m]` 会被误读成 `[1]`）。
+- `scripts/dispatch-lane.sh`：新增守卫③b——从 claim 输出取 `Workspace:` 覆盖 `project_dir`，
+  **仅当 `WF_CARD_WORKSPACE_KIND` 为 dir/worktree 或该路径含 `.git`** 时生效（legacy scratch 卡的
+  claim 目录是现建空目录，仍须沿用 caller 仓库根，否则 worker 必零产出）；目录不存在则 block+reclaim。
+  claude 车道改为 `( cd "$project_dir" && claude -p ... --add-dir <TASK.md 所在临时目录> )`；
+  TASK.md 改 `printf` 传值 + 引号 heredoc 写静态段，反引号不再展开。
+- `scripts/sentinel_tick.py`：`subprocess.run` 补 `stdin=subprocess.DEVNULL`；异常分支 `return rc`
+  （原来是 `return 0`，正是假绿制造机）。
+- `scripts/kanban-watchdog.py`：自带 `_loads_tolerant`（不 import `wf_common`，因为 bootstrap 只单拷
+  这一个文件到 `$HERMES_HOME/scripts/`，依赖同目录模块会 ImportError），board/assignees 两处解析同改。
+- 测试：`tests/test_dispatch_guards.sh` 新增 **B0**（静态断言：不存在 `cat > "$task_md" <<EOF`、
+  存在 `printf '# 任务`），两个测试脚本的卡号解析由 `awk '{print $2}'` 改为
+  `grep -oE 't_[0-9a-f]{8}' | head -1`（hermes 噪音行会占 stdout 首行）；`.gitignore` 补 `logs/`。
+- **实测（本机）**：`test_dispatch_guards.sh` **44 通过 / 0 失败**、`test_sentinel.sh`
+  **14 通过 / 0 失败**、`test_card_check.py` 5/5。端到端冒烟板 `verify-smoke3-162723`：卡 `t_48089104`
+  （`--workspace dir:` 指向临时 git 仓）→ worker 在**卡目录**追加 `smoke3-ok-162723`、提交 `8f105e5`、
+  卡 `done`、verdict `produced`，**8 轮 / 33 秒**（改前同类卡跑 391 秒零产出）。
+- **技能**：`skills/kanban-executor/SKILL.md` 回灌生效副本（1.1.16，700 行，比套件源 1.1.4 更新）
+  并升 **1.1.17**，坑区新增 #26–#31（正文没进 worker / claim 工作目录判据 / CLI 噪音毒死 json.loads /
+  rc 必须透传 / 禁止未加引号 heredoc / 网关 400 瞬时缺模型）。
+- **未做（等授权）**：5 个项目 `.hermes/` 副本与 cron 未部署（芦哥「先不用部署，要确保把问题都解决了」）；
+  重复哨兵 cron `2f26feabc9d6`(.sh，天天 WinError 6) 与 `11c65ff32657`(.py，正常) 仍在。
+
+---
+
 ## v5.0-P14（2026-11-30）— update 技能补两条跑测试的坑（SKILL 1.5.2）
 
 **背景**：本次例行「检查两个项目部署是否最新」后做套件自检，全量 `tests/run_tests.sh` 前台跑两次都被工具超时打断（`hermes` CLI 单次约 10s，注释里写的 2-4s 已不符合本机）；被打断的那一轮把测试板 `kit-p2-selftest-guards` 留成 `archived`，下一轮 B5 建卡拿到那张归档卡，`claim` 报 `cannot claim ... status=archived` 假红 2 条。

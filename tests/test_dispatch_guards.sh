@@ -164,8 +164,11 @@ cleanup_env() {
 trap cleanup_env EXIT
 
 # 建卡：<标题>；stdout = 卡号
+# 卡号抽取必须用正则：hermes 会往 stdout 夹带 "source update ..." 提示行，
+# 旧的 awk '{print $2}' 会把噪音首行的第 2 列当成卡号（实测 2026-12-03）。
 new_card() {
-  hermes kanban --board "$TEST_BOARD" create "$1" 2>/dev/null | awk '{print $2}'
+  hermes kanban --board "$TEST_BOARD" create "$1" 2>/dev/null \
+    | grep -oE 't_[0-9a-f]{8}' | head -1
 }
 
 # 一次 show 拿全量输出，复用给状态与评论断言（耗时优化：show 单次约 2-4 秒）
@@ -175,6 +178,21 @@ card_show() {
 
 echo "══ 派单器守卫测试（板：$TEST_BOARD）══"
 setup_env
+
+# ── B0：静态：TASK.md 写入不得用未加引号的 heredoc（反引号会被当命令替换执行）──
+# 实测 2026-12-03：<<EOF 把「`hermes`」「`A && B`」里的反引号当命令跑，每次派单都
+# 次生 hermes TUI 崩溃 traceback + "A: command not found"，卡正文带反引号即命令注入。
+echo "── B0 静态：TASK.md 写法（无未加引号 heredoc / 有 printf 传值）──"
+if grep -qE '^[[:space:]]*cat[[:space:]]*>[[:space:]]*"\$task_md"[[:space:]]*<<[[:space:]]*EOF' scripts/dispatch-lane.sh; then
+  bad "B0 TASK.md 仍用未加引号 heredoc（<<EOF）"
+else
+  ok "B0 TASK.md 未再用未加引号 heredoc"
+fi
+if grep -q "## 执行约束" scripts/dispatch-lane.sh && grep -q "printf '# 任务" scripts/dispatch-lane.sh; then
+  ok "B0 TASK.md 由 printf 传值 + 引号 heredoc 拼装"
+else
+  bad "B0 TASK.md 拼装方式异常（找不到 printf 头或执行约束段）"
+fi
 
 # ── B1：卡已是 running → 退出码 3，假执行器未被调用 ──
 echo "── B1 卡已是 running：拒绝双写 ──"
