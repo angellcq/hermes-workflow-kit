@@ -78,16 +78,16 @@
 
 | 阶段 | 阶段码 | Owner | assignee（路由键） | 主要产出 |
 |---|---|---|---|---|
-| 需求分析 | `AN` | Hermes | `hm-analysis` | 澄清记录 + 追踪矩阵 + PRD |
-| 概要设计 | `HLD` | Hermes | `hm-design` | HLD（组件/接口/选型理由+备选） |
-| 详细设计 | `DD` | Hermes | `hm-design` | DD（含行号锚点、口径、红线、files_scope） |
-| 代码开发 | `DEV` | Claude Code（前端域 Codex） | `cc-<角色>` / `cx-<角色>` | 分支 commit + 自验构建 + DoD 勾选 |
-| 验收测试 | `QA` | Hermes（+ 换模型复核） | `hm-verify` | 交付验证报告（模板 07）+ 看板证据 |
-| 交付收尾 | `CLS` | Hermes | `hm-delivery` | 文档归档 + 追踪矩阵闭环 + 复盘 |
+| 需求分析 | `AN` | Hermes 主会话 | `hm-analysis` | 澄清记录 + 追踪矩阵 + PRD |
+| 概要设计 | `HLD` | Hermes 主会话 | `hm-design` | HLD（组件/接口/选型理由+备选） |
+| 详细设计 | `DD` | Hermes 主会话 | `hm-design` | DD（含行号锚点、口径、红线、files_scope） |
+| 代码开发 | `DEV` | Claude Code（全部代码，不区分前后端） | `cc-<角色>` | 分支 commit + 自验构建 + DoD 勾选 |
+| 验收测试 | `QA` | Hermes 审核（独立子进程） | `hm-verify` | 交付验证报告（模板 07）+ 看板证据 |
+| 交付收尾 | `CLS` | Hermes 审核（独立子进程） | `hm-delivery` | 文档归档 + 追踪矩阵闭环 + 复盘 |
 
 任务 ID 命名：`T-<模块>-<阶段码>-<序号>`（如 `T-YFKX-DD-1`、`T-YFKX-DEV-2`）。旧 `T-NNN` 卡不回溯改名，新卡一律用此规范。
 
-**派单路由键与负责人（v5.0）**：`assignee` 是**派单路由键，不是人名字段**——`cc-<角色>` = 派给对应 Claude Code 子 agent；`cx-<角色>` = 派给 Codex 车道（前端域，见 §6.8）；`hm-<用途>` = Hermes 主会话自己做。卡面「负责人」**由 assignee 前缀派生渲染**（`cc-*`→Claude Code、`cx-*`→Codex、`hm-*`→Hermes），不手填，保持单一事实源。
+**派单路由键与负责人**：`assignee` 是**派单路由键，不是人名字段**——`cc-<角色>` = 派给对应 Claude Code 子 agent；`hm-analysis/hm-design` = Hermes 主会话；`hm-progress` = Hermes 进度跟踪；`hm-verify/hm-delivery` = Hermes 审核。`hm-*` 均为逻辑角色，**不注册真实 Hermes profile**。卡面「负责人」由用途派生，不手填，保持单一事实源。全流程不存在 `cx-*` 合法路由。
 **铁律：assignee 禁止填真实 Hermes profile 名（`default` 等）**——命中 profile 会被网关内置 dispatcher 认领并启动 Hermes worker，等于把编码活派回协调者自己。
 
 **依赖必须落板**：依赖关系一律用 `hermes kanban link <子卡> <父卡>` 建边，父卡未 done 时子卡由看板自动压回 `todo`、父卡全 done 后自动升 `ready`。只在任务卡文字里写"依赖"等于没有依赖（下游会被提前派发）。`unlink` 慎用：解除瞬间子卡即满足依赖变 `ready`，此时若有派发器在跑会被立即派出去，是双派双写事故的经典触发路径。
@@ -178,7 +178,7 @@
 | **agent-bridge 后台并行** | 多任务不共写文件 | `bash scripts/agent-bridge.sh` |
 | **pipeline 自动跑** | 端到端可全自动交付 | `python scripts/pipeline.py` |
 
-**分工定死**：哨兵**只派，不验收**。它负责前缀过滤（只碰 `WF_AGENT_PREFIX` 开头的卡，与网关内置 dispatcher 错开零抢单）、并发上限、冷却与熔断（`logs/sentinel_state.json` 落盘，cron 每轮新进程也不会清零）、以及把卡交给 `scripts/dispatch-lane.sh`（六道守卫 + 三态产出校验 + claim/complete 回写）。验收仍是人的/主会话的活。
+**分工定死**：哨兵**只派，不验收**。它负责前缀过滤（只碰 `WF_AGENT_PREFIX` 开头的卡，与网关内置 dispatcher 错开零抢单）、并发上限、冷却与熔断（`logs/sentinel_state.json` 落盘，cron 每轮新进程也不会清零）、以及把卡交给 `scripts/dispatch-lane.sh`（六道守卫 + 三态产出校验 + claim/complete 回写）。最终验收由 Hermes 审核独立子进程完成。
 
 后三种姿势降级为**手动调试**用途：日常交付走哨兵，只有在调 prompt、调角色、或复现某个派单故障时才手工 `claude -p`。
 
@@ -243,31 +243,26 @@ python .hermes/scripts/pipeline.py \
 4. 完成后独立验收：重新构建 + 逐文件核对 diff，不以 Claude 自述为准
 5. 派发前可先加载框架技能 `agent-bridge` / `autonomous-delivery` 获取最新操作细节
 6. **委派失败升级机制**（关键）：Claude Code 委派后必须验证产出——结束后立即检查 `git status --short` 和 `git diff --stat HEAD`。如果零变更，视为委派失败，按以下规则处理：
-   - 第一次失败：**立即 STOP**。同一项目 Claude Code 零产出往往是结构性不兼容（路径解析/大型代码库/worktree 组合等），不是换模型能解决的问题。直接切换为 Hermes 手动 patch/insert/delete。
-   - 在任务卡片摘要中标注"委派失败原因→已转手动"，保持审计链完整
-7. **走工作流时 Hermes 不亲自改代码**：正常流程只负责拆解需求→写任务卡→派发 Claude Code/Codex 改代码→独立验收（review diff + 构建）；代码修改只能由派发的编码代理完成（委派失败按第 6 条兜底，转手动前告知用户）
+   - 第一次失败：**立即 STOP**。同一项目 Claude Code 零产出往往是结构性不兼容（路径解析/大型代码库/worktree 组合等），不是换模型能解决的问题。记录阻塞原因并升级给用户，不得由 Hermes 接管写代码。
+   - 在任务卡片摘要中标注"委派失败原因→待用户决策"，保持审计链完整
+7. **走工作流时 Hermes 不亲自改代码**：正常流程只负责拆解需求→写任务卡→派发 Claude Code 改全部代码→独立验收（review diff + 构建）；代码修改只能由 Claude Code 完成（委派失败也须升级，不允许 Hermes 手动改代码兜底）
 8. **派发时不管用户用什么模型**：不查、不提醒、不干预 cc-switch 模型配置，直接派发
 
-### 6.8 双车道：cc-（Claude Code）/ cx-（Codex）
+### 6.8 单编码车道与 Hermes 三职责
 
-**机制**：`assignee` 前缀就是执行车道——`cc-<角色>` → claude 车道，`cx-<角色>` → codex 车道。两条车道共用同一套守卫与收尾（`scripts/dispatch-lane.sh`：守卫①~⑥、TASK.md、三态产出校验、`claim`/`block`/`complete` 回写），差别只有执行器与角色机制。**不用新增看板字段**：哨兵本就靠 assignee 前缀过滤，前缀是唯一的防抢单机制。
+**编码只有一个执行体**：全部代码（前端、后端、SQL、脚本、WinForm `*Form.cs` / `*.Designer.cs` / `*.resx`）都派给 `cc-<角色>` 的 Claude Code。`cx-*` 已废止：哨兵不派，派单器在 claim 前以退出码 2 拒绝，卡状态不变。前端/跨栈卡优先 `cc-fullstack-developer`，不恢复已废弃的 frontend 角色。Claude Code 的模型仍完全由用户的 cc-switch 配置决定，派单器不传模型。
 
-| 维度 | `cc-` 车道（Claude Code） | `cx-` 车道（Codex） |
-|---|---|---|
-| 文件域 | 后端服务、WinForm `*Form.cs` 业务逻辑、SQL、脚本 | 前端域：HTML/CSS/JS、Vue 前端脚本、WinForm `*.Designer.cs` 布局、`*.resx` |
-| 角色加载 | `--agent cc-<角色>` 真加载（`~/.claude/agents/`） | 无 subagent 机制：角色名以「## 角色」文本进 TASK.md，边界靠 `files_scope` |
-| 执行命令 | `claude -p … --agent … --output-format json` | `codex exec -s workspace-write -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true -C <原生路径> - < TASK.md`（两个 `-c` 是 Windows 硬前提，见下） |
-| 模型 | 用户在 cc-switch 里定 | 用户在 `~/.codex/config.toml` 里定；派单器**绝不传 `-m`** |
+**Hermes 分三部分，均不注册新 profile**：
 
-**Windows 沙箱硬前提**（codex-cli 0.171.0 实测）：`workspace-write` 默认可写根集是 `[workdir, /tmp, $TMPDIR]` 三个，而 Windows 非提权 restricted-token 沙箱无法执行「split writable root sets」，`exec_command` 一律报 `UnsupportedOperation("windows unelevated restricted-token sandbox cannot enforce split writable root sets directly; refusing to run unsandboxed")` —— 工人读得到文件、`apply_patch` 也能改，但**任何 shell 命令（git status / dotnet build）都跑不了**，只会空转到超时。故派单器在 `workspace-write` 下固定附 `exclude_slash_tmp=true` 与 `exclude_tmpdir_env_var=true`，把可写根收成只有 workdir 的单根；隔离反而更紧（写入锁在项目目录内，守卫⑥的 git 快照判定不受影响）。
+| 部分 | 执行上下文 | 职责 | 禁止 |
+|---|---|---|---|
+| 主会话 | 用户当前 Hermes 会话 | S1～S4：澄清、PRD/HLD/DD、任务拆解 | 不持续巡检，不作 QA 结论，不写代码 |
+| 进度跟踪 | 独立 cron Agent，逻辑键 `hm-progress` | S5：看板状态、依赖、超时、阻塞与进度报告 | 不重复派单，不 complete/archive，不代替审核 |
+| 审核 | 独立 `hermes chat` 子进程，逻辑键 `hm-verify/hm-delivery` | S6～S7：独立测试、diff 核对、QA 报告与归档 | 不修代码，不采信 Claude 自报 |
 
-**WinForm 分层（一卡只动一类文件，`files_scope` 必须声明）**：
+进度跟踪与审核可分别使用独立 `provider/model`，也可由用户在部署时明确选择 `inherit-main` 或 `disabled`。未配置时部署器必须询问；非交互部署只提示 `MODEL_CONFIG_REQUIRED`，绝不自动继承。主会话模型由使用人员负责，部署器不修改；API Key 只走 Hermes 既有凭据，不写入项目配置。
 
-- `cx-*` 布局卡：`*.Designer.cs`（控件树 / Anchor / Dock / 尺寸 / 字体颜色 / Tab 顺序）、`*.resx`、纯视觉调整；允许跑构建、允许启动 Form 截图作验收证据。
-- `cc-*` 逻辑卡：`*Form.cs` 的事件 / 校验 / 取数 / 业务、Service / Repository、SQL。
-- 控件改名或改类型属于跨域改动：**一张卡由 `cc-` 同时改两边**，或布局卡先、逻辑卡后（`kanban_link` 串行）；禁止两条车道并行改同一文件。
-
-**禁止**：把 `cx-*` 装成 Hermes profile（网关 dispatcher 会抢单，见 §8.1）；`cx-` 车道改业务代码或控件名（发现即 block）；任务卡省略 `files_scope`。
+**巡检只发现和上报**：watchdog 不执行验收、`complete/archive` 或提交推送；`DONE_UNVERIFIED` 转交 Hermes 审核。进度跟踪只读扫描、写进度/异常评论，QA/CLS 状态由审核独占。
 
 ---
 
@@ -320,11 +315,11 @@ python .hermes/scripts/pipeline.py \
 
 > **唯一清单**见 `通用角色库说明.md §二`。本节只约定调用方式。
 > 在用 10 个：A 级 7（backend-developer / fullstack-developer / mobile-developer / dba / devops / test-engineer / build-error-resolver）+ B 级 3（code-reviewer / security-reviewer / architect）。C 级 6 个（`project-manager` / `loop-operator` / `planner` / `tdd-guide` / `docs-writer` / `frontend-developer`）已移到 `通用角色库/deprecated/`，`install-claude-agents.sh` 不装它们。
-> **为什么废弃这 6 个**：`project-manager` 会指示 CC 自己建卡派卡（抢主会话职责）、`loop-operator` 与 cron/watchdog 重叠、`planner` 会替主会话拍设计决策、`tdd-guide` 与本套件的验收门重复、`docs-writer` 与模板库重复、`frontend-developer` 的前端域（HTML/CSS/JS、Vue 脚本、WinForm 布局）已整体移交 `cx-` Codex 车道（§6.8），留着只会与 Codex 双写同一批文件 —— 越权改流程与双写都属于必须消除的歧义。
+> **为什么废弃这 6 个**：`project-manager` 会指示 CC 自己建卡派卡（抢主会话职责）、`loop-operator` 与 cron/watchdog 重叠、`planner` 会替主会话拍设计决策、`tdd-guide` 与本套件的验收门重复、`docs-writer` 与模板库重复；`frontend-developer` 不再单独恢复，前端/跨栈统一由现有 `cc-fullstack-developer` 承担，避免角色重叠。
 
-### 8.0 双车道访问（cc- / cx-）
+### 8.0 单车道访问
 
-角色库只服务 **claude 车道**（`cc-*`）。前端域（HTML/CSS/JS、Vue 前端脚本、WinForm `*.Designer.cs` 布局与 `*.resx`）由 **codex 车道**（`cx-*`）执行，规则见 §6.8；codex 没有 subagent 机制，不进本角色库。
+角色库只服务 **Claude Code 车道**（`cc-*`），覆盖全部前后端代码。全流程不使用 Codex 或 `cx-*`；通用 `agent-bridge` 的独立 Codex 调试能力不属于全流程。
 
 ### 8.1 调用方式
 
@@ -350,7 +345,7 @@ bash .hermes/scripts/agent-bridge.sh parallel --tasks tasks.yaml
 
 每个角色启动时，**自动按目标语言加载对应规范子集**（详见 `编码规范_跨语言.md`）：
 - `backend-developer` / `mobile-developer` → 加载对应语言 / 框架规范
-- 前端（HTML/CSS/JS、Vue 脚本）已移交 `cx-` Codex 车道（§6.8），claude 车道不再有前端角色
+- 前端/跨栈（HTML/CSS/JS、Vue 脚本、WinForm 布局）→ `cc-fullstack-developer`；不恢复单独前端角色
 - `dba` → 按数据库类型（MySQL / PG / DM / Oracle / Mongo）加载 SQL 规范
 
 ### 8.3 模型选择约定

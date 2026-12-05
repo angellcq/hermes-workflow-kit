@@ -4,6 +4,24 @@
 
 ---
 
+## v5.0-P20（2026-12-05）— Hermes 三职责拆分 + Claude Code 单编码车道 + 部署模型配置
+
+**背景（芦哥拍板 D1～D7 全 A）**：Hermes 主会话不再同时承担跟踪和验收；Codex 退出全流程；全部代码由 Claude Code 编写；进度与审核在部署时可分别配置模型，缺配置必须询问用户是否继承主会话。
+
+**改动**：
+
+- **职责**：主会话只负责 S1～S4；`hm-progress` 用独立 cron 做 S5 跟踪/报告/异常评论；`hm-verify/hm-delivery` 用独立 `hermes chat` 子进程做 S6/S7 验收与归档。`hm-*` 是逻辑角色，不注册真实 profile。
+- **单车道**：`card-sentinel.py` 默认前缀收为 `cc-`；`dispatch-lane.sh` 对 `cx-*` 在 claim 前退出 2，Claude 承担全部前后端代码；删除 Codex 分支、沙箱配置和 worktree 代提交，保留既有守卫、审计卡和 TASK.md 原生路径修复。通用 `agent-bridge` 的独立 Codex 能力保留但明确不属于全流程。
+- **模型配置**：新增 `scripts/hermes_roles.py`，支持显式 provider/model、`inherit-main`、`disabled`、未配置四种状态；审核通过独立 Hermes 子进程运行，退出码和模型来源留痕，不泄漏 API Key。
+- **部署**：`bootstrap-machine.sh` 新增四个模型参数、缺失配置的交互询问/非交互提示；`--with-cron` 时按进度模型状态创建独立进度 cron（每 15 分钟，monitor 指纹 + 只读/报告/评论 prompt）。新增 `scripts/progress-tracker.sh`。
+- **巡检**：`kanban-watchdog.py` 接受 `hm-*` 逻辑角色、拒绝 `cx-*` 漂移路由；仅输出信号，不再承担验收/归档。
+- **文档/模板**：制度层、任务卡/看板/进度/验收/收尾模板、project-workflow、kanban-executor、部署技能和 README/USAGE 同步新口径。
+- **测试**：派单守卫 57/57、哨兵 20/20、watchdog 7/7、角色模型契约 8/8、bootstrap 16/16。
+
+**边界**：本次只改并推送套件源；不批量更新已部署项目、不修改真实 cron、不处理既有卡 `t_7022ac71`。历史 P11/P18/P19 的 Codex 记录保留在 CHANGELOG，供追溯，不代表当前流程。
+
+---
+
 ## v5.0-P19（2026-12-03）— codex 车道彻底去沙箱/环境干扰：worktree 代提交 + PowerShell 约束
 
 **背景（芦哥："我要解决的是看板派发的任务，codex 能正常执行，不会收到沙箱或别的因素影响"）**：

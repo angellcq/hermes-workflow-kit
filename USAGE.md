@@ -80,8 +80,8 @@ python .hermes/scripts/pipeline.py \
 1. 任务内容必须落盘到 `TASK.md`，启动指令 ≤4KB（"读 TASK.md 并执行"）
 2. 禁止：`$(cat 全文件)` / `--system` flag / `>4KB` 内联长指令
 3. 委派后必须验证：`git status --short` + `git diff --stat HEAD`
-4. **零产出 → 立即 STOP → 转手动 patch**（不是换模型能解决）
-5. 走工作流时 Hermes 不亲自改码，只拆需求→写卡→派发→独立验收
+4. **零产出 → 立即 STOP → 记录阻塞并升级用户**（不是换模型或 Hermes 手动改码能解决）
+5. Hermes 主会话只做 S1～S4；独立 cron 跟踪进度；独立 Hermes 子进程审核归档；全部代码只由 Claude Code 编写
 
 ## 六、哨兵模式（v5.0 起的默认交付姿势）
 
@@ -110,8 +110,7 @@ hermes kanban --board <板> create "<标题>" --assignee cc-backend-developer --
 | `logs/sentinel_state.json` | `updated_at` 一直在更新；`cooldown`/`fails` 随派单变化 | mtime 超 900 秒 → watchdog 报 `SENTINEL_DEAD` |
 | watchdog 输出 | 只有 `BOARD ...` 与 `DONE_UNVERIFIED`（待验收） | 出现 `ASSIGNEE_DRIFT` = 有卡会被网关抢单；`SENTINEL_DEAD` = 哨兵僵死 |
 
-**哨兵只派不验收**：卡被派出去后 `dispatch-lane.sh` 会 claim→跑 lane→三态产出校验→complete/block；
-验收（git diff 核对 + 编译/测试复跑）仍然是人/主会话的活。熔断（连续 3 次失败）会把卡 block 成
+**哨兵只派不验收**：卡被派出去后 `dispatch-lane.sh` 会 claim→跑 Claude lane→三态产出校验→complete/block；最终 QA/CLS 由独立 Hermes 审核子进程执行，进度 cron 与 watchdog 只报告/评论。熔断（连续 3 次失败）会把卡 block 成
 `needs_input`，等人工介入。
 
 ### 部署后验收：一条命令
@@ -122,7 +121,7 @@ hermes kanban --board <板> create "<标题>" --assignee cc-backend-developer --
 bash scripts/verify-deploy.sh --project <项目根> --board <板>
 ```
 
-V1..V10 逐项验收（仓库自检 / bootstrap 接线 / 11 个 cc- 角色 / 全局件 md5 / 项目资产 /
+V1..V10 逐项验收（仓库自检 / bootstrap 接线 / 10 个 cc- 角色 / 全局件 md5 / 项目资产 /
 板名一致 / 看板 / cron / 哨兵真跑 rc=0 / watchdog 无 `SENTINEL_DEAD`），末尾
 `═══ 验收：N 通过 / M 失败 ══`，每条 FAIL 带可粘贴修法；首台机器可加 `--smoke` 做
 端到端冒烟（建一次性临时板 `verify-smoke-<pid>` → 建卡 → 哨兵 `--dry-run` 计划 → 自动清理，

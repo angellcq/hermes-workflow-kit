@@ -1,7 +1,7 @@
 ---
 name: project-workflow
 description: "Use when 用户说走全流程/启动项目交付工作流. 七阶段交付流程入口SOP."
-version: 1.0.1
+version: 1.1.0
 platforms: [windows, linux, macos]
 ---
 
@@ -62,20 +62,23 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 - **准出（硬闸门）**：本批每张卡都必须在回复中报告 `t_xxxxxxxx` 看板 id + 状态，且 `hermes kanban --board <板> list`
   实测条数 = 卡片数。**缺任一 id 即 S4 未准出，不得进入 S5，不得声称"任务已创建到看板"**
 
-### S5 开发跟踪
+### S5 开发跟踪（Hermes 进度跟踪）
+- 由独立 cron Agent 承担，逻辑键 `hm-progress`；主会话不再兼任持续巡检。
 - 检查点驱动：派发确认时 / 里程碑 / 用户询问 / 阻塞时
 - 状态机：TODO → IN_PROGRESS → IN_REVIEW → DONE / BLOCKED（文档口径词；落库真名为 ready/running/review/done/blocked，对照表见 `kanban-executor`，查卡扫描一律用真名）
 - 进度预警：<70% 黄警 / <50% 红警
-- **用户催进度时的回应姿势**：不要说「我先查一下/我去确认」然后空回，必须在下一条回复里带上真实工具调用和结果。如果还在等子代理/后台任务，直接报当前状态 + 证据（已完成哪几步、卡在哪、预计还要多久），而不是再发一轮「我去看看」。空转式回应（先说要查、下一轮才真查）会被用户当成没干活。
+- 只读核对、进度报告与异常评论；不得 complete/archive，不代替 S6 审核。
+- **用户催进度时**：必须立即带真实工具结果，已完成步骤、当前阻塞和证据一次说清，不空报“我去看看”。
 
-### S6 最终验证
+### S6 最终验证（Hermes 审核）
+- 由独立 `hermes chat` 子进程执行，逻辑键 `hm-verify`；可独立配置 provider/model，不裸用继承父模型的 delegate_task。
 - 需求覆盖：追踪矩阵每条需求 → ≥1 张 DONE 卡 → ≥1 通过验证项
 - 交付物完整：文档齐套 / 版本一致 / 变更闭合 / 异常清零
-- 编码交付：`git diff --stat` 确认变更 + 项目编译命令通过
+- 编码交付：独立核对 diff/files_scope，重跑项目构建与测试，不采信 Claude 自报。
 
-### S7 归档交付
-- `hermes kanban --board <板> archive` 归档全部卡片（done≠archived：验收闭环标 `done`，归档动作才离视图）
-- 交付物清单齐套
+### S7 归档交付（Hermes 审核）
+- `hm-delivery` 完成追踪矩阵和交付清单后归档全部卡片（done≠archived）。
+- 巡检不执行 complete/archive/commit/push。
 
 ## 三技能分工（本技能是入口）
 

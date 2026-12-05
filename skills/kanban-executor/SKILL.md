@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.1.20
+version: 1.2.0
 platforms: [windows, linux, macos]
 ---
 
@@ -10,6 +10,8 @@ platforms: [windows, linux, macos]
 
 
 自动管理 Hermes Kanban 任务生命周期：派发路由、认领复核、超时回收、状态验证闭环。
+
+**P20 职责边界**：Claude Code（`cc-*`）承担全部前后端代码；Hermes 主会话只做 S1～S4；`hm-progress` 是独立 cron 进度跟踪；`hm-verify/hm-delivery` 是独立审核子进程。`hm-*` 是逻辑角色，不注册 profile。`cx-*` 已废止，直接派单在 claim 前拒绝。watchdog 只输出信号，进度角色只报告/评论，QA/CLS 由审核独占；任何巡检不得自行 complete/archive/commit/push。
 
 
 
@@ -272,7 +274,7 @@ hermes kanban --board <板> list --status ready --json
 
 
 
-只要板上有活着的哨兵 cron（每 5 分钟一跳），在这块板上建的**任何 ready + 车道前缀卡（`cc-*` 或 `cx-*`）都会被真派单** —— 包括你只为验证链路而建的 `[SMOKE]`/自测卡。实测形态：测试脚本在目标板建卡 → 哨兵把卡交给 `dispatch-lane.sh` → 真拉起 claude lane 在目标项目里干活；即便之后按纪律 kill 掉，token 已烧、文件可能已被改。
+只要板上有活着的哨兵 cron（每 5 分钟一跳），在这块板上建的**任何 ready + `cc-*` 前缀卡都会被真派单** —— 包括你只为验证链路而建的 `[SMOKE]`/自测卡。实测形态：测试脚本在目标板建卡 → 哨兵把卡交给 `dispatch-lane.sh` → 真拉起 claude lane 在目标项目里干活；即便之后按纪律 kill 掉，token 已烧、文件可能已被改。
 
 
 
@@ -566,7 +568,7 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
 
 - **上游**：`project-workflow` 在 S4 阶段拆出任务卡后，交给本技能建卡派发（顺序固定为 **§0 建卡上板 → 写 TASK.md → 认领**，禁止先写 TASK.md 后补卡；`create` 带 lane assignee，**建卡后立即核对 assignee**，防被内置 dispatcher 抢单或悬空不派）
 
-- **下游**：编码代理（Claude Code/Codex）产出后，本技能做**完成验证闭环**（git diff 非空 + 编译通过 + changed_files 核对），通过才标 `done`
+- **下游**：Claude Code 产出后，由独立 Hermes 审核子进程做完成验证闭环（git diff + 编译 + changed_files 核对）；进度跟踪与 watchdog 只报告/评论，不做最终验收或归档
 
 - **旁路**：`codegraph-review` 在编码代理改码**之前**被调用评估波及面，评估报告作为任务卡附件
 
@@ -715,14 +717,9 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     `audit skip：…` 进卡摘要留痕；dispatch-lane 还会在 TASK.md 加「## 审计卡模式」段明确
     「不要为了凑产出而改文件」——不写这段 worker 会硬造一个改动，把只读卡变成修改卡。
     绝不允许把「零改动也算完成」整体放宽（那会放过所有假 done）：无标记的普通卡零产出仍判 EMPTY（B4）。
-33. **codex `workspace-write` 沙箱默认 `.git` 只读，不修就"卡 done 但没提交"**：worker 改完文件后
-    `git add -A` 报 `fatal: Unable to create '<repo>/.git/index.lock': Permission denied`，而守卫⑥
-    只看工作区差异 ⇒ 判 produced ⇒ 卡 done，产出却只躺在工作区（随时可丢、也没进审计链）。
-    修法（已在 `scripts/dispatch-lane.sh` codex 分支）：`<project_dir>/.git` 存在时追加
-    `--add-dir "$(py_native_path "$project_dir/.git")"`。验收 codex 卡必须同时看 `git log`，
-    不能只看 status=done（探针实测：加 `--add-dir` 后 commit 成功 `70a11e1 probe`）。
+33. **P20 起不存在 Codex 全流程车道**：不要再按旧 P11/P18/P19 的沙箱与代提交方案新增 Codex 分支。全部代码由 `cc-*` 承担；`cx-*` 在 claim 前拒绝。历史事故记录只在 CHANGELOG 中保留。
 34. **哨兵派单是并行的（预算制），并发参数才有意义**：`WF_MAX_CONCURRENT=2` + `WF_MAX_PER_AGENT=1`
-    的语义是"cc/cx 两车道同时跑"，串行实现会让第二张卡等第一张 worker 跑完（实测 75s+100s 串成
+    的语义是"预算内多个 worker 同时跑"，串行实现会让第二张卡等第一张 worker 跑完（实测 75s+100s 串成
     4 分钟）。现在判定循环只收集候选（名额 = 上限 − 已在跑，per-agent 名额含本批已选中），
     循环后 `ThreadPoolExecutor` 并行派，日志有 `PARALLEL N 张卡同时派单`。
     别把"派单返回慢"当成故障：并行派单本来就要等最慢的那张卡收尾。
@@ -734,20 +731,9 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
 36. **看板测试卫生三条（都实测造成过假红/真副作用）**：① 测试板名必须带 `$$`——`boards rm` 是归档，
     归档板同名无法再 `create`（`board … is archived; refusing to recreate its database`，曾连锁
     29 条断言全红假回归）；② 只做 dry-run 断言的卡（S1/S2b）要立即 `complete` 收掉——它们留在
-    ready 会占掉后续真派轮次的 `max_per_agent=1` 名额，甚至被带去**真调 codex**；③ 数"派了几次"
+    ready 会占掉后续真派轮次的 `max_per_agent=1` 名额；③ 数"派了几次"
     要按 fake 执行器的 `START` 行计数，别按 tid 出现次数（TASK.md 内容里也有 tid，一次派单会命中两行）。
-37. **codex 沙箱边界：只有工作目录内的可写根算数，worktree 卡必须由派单器代提交**（2026-12-03 矩阵实测）：
-    ① linked worktree（`.git` 是文件、真实 gitdir 在主仓 `.git/worktrees/<id>`）四种写法全失败——`--add-dir`
-    传 `.git` 文件 / 传主仓 `.git` / `-c sandbox_workspace_write.writable_roots=[...]` / 双 add-dir，
-    一律 `index.lock: Permission denied`；`--add-dir` 不扩大沙箱、不关沙箱（工作区外写仍被拒
-    `destination is outside the writable sandbox`）。所以判据不能是 `[[ -e $dir/.git ]]`，要
-    `git -C "$dir" rev-parse --git-dir`：等于 `.git` 才传 `--add-dir`，否则说明 gitdir 在工作目录外、
-    由 `dispatch-lane.sh` 的守卫⑤b `maybe_commit_worker_output()` 在沙箱外代提交
-    （提交信息 `kanban <tid>: <标题>`；派单前工作区本来就脏时跳过，不把别人的在途改动打包进去）。
-    ② codex 在 Windows 上的 shell 是 **PowerShell**：`cd x && git ...` 报「标记“&&”不是此版本中的有效语句分隔符」
-    （PS 5.1），bash 不在 PATH。TASK.md 的 codex 段必须写明「逐条执行、git 用 `git -C <绝对路径>`」，
-    否则探针/worker 会把语法错误误判成沙箱问题。
-    ③ 依赖缓存默认落在用户目录（沙箱外，写被拒）：npm/nuget/maven 要在 TASK.md 里指到工作目录内。
+37. **单车道下不要恢复 Codex 专属沙箱/代提交逻辑**：P20 已删除这些分支；Claude 的 TASK.md 原生路径修复与既有产出守卫仍必须保留。部署若需进度 cron，只在 `--with-cron` 且用户已明确模型选择时创建。
 38. **测试/冒烟的清理动作必须先证明进程已死**：前台 `timeout` 打断不了已经起飞的测试（每条 hermes CLI ~8s，
     guards 全程 8–10 分钟），残留进程会继续跑；此时 `boards rm --delete` 会把测试自己的板删掉（后续断言全假红），
     `rm -rf .test-tmp` 报 `Device or resource busy`。规矩：长测试一律 `background=true, notify=true`；

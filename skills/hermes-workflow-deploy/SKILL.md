@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-deploy
 description: "Use when user says 部署工作流/装流程/换机部署 to a project."
-version: 2.0.3
+version: 2.1.0
 platforms: [windows, linux, macos]
 ---
 
@@ -34,9 +34,9 @@ bash "$K"/bootstrap-machine.sh --project <项目根> --board <板名> --apply  #
 ## §1 v5.0 五条硬事实（写错就装不成，逐条给验证命令）
 
 1. **`claude --version` ≥ 2.1.300**，否则 `claude --agent` 不认子代理。验证：`claude --version`，低于阈值先升级再继续，装了角色也白装。
-2. **`~/.claude/agents/` 里的 `cc-*.md` 数量 = `通用角色库/` 顶层角色数**（现为 10：A 级 7 + B 级 3；其余角色已移入 `deprecated/`，包括 `frontend-developer`——它的前端域整体移交 `cx-` Codex 车道）。
+2. **`~/.claude/agents/` 里的 `cc-*.md` 数量 = `通用角色库/` 顶层角色数**（现为 10：A 级 7 + B 级 3；其余角色已移入 `deprecated/`）。全部前后端代码都走 `cc-*`；不恢复 frontend 角色。
    验证：`ls ~/.claude/agents/cc-*.md | wc -l` 应等于 `ls 通用角色库/*.md | wc -l`；多出来的是陈旧副本，删掉；少则重装。
-   注：`cx-*` 是另一条车道（Codex 执行），**不装 agent、不建 profile**，这里只数 `cc-*`。
+   注：`cx-*` 已废止，**不装 agent、不建 profile**，这里只数 `cc-*`。
 3. **`hermes cron create` 的 schedule 是第一个位置参数**（没有 `--every` 这种 flag），job 名用 `--name`，
    `--script` **只认 `$HERMES_HOME/scripts/` 下的文件名**（不收路径）→ 哨兵包装壳必须先拷进
    `$HERMES_HOME/scripts/`，再挂 cron。
@@ -75,6 +75,11 @@ bash "$K"/bootstrap-machine.sh --project <项目根> --board <板名> --apply  #
    失败症状：cron 每轮 `blocked_config` / script not found → 脚本没落在 `$HERMES_HOME/scripts/`，或路径写了 `/c/...`（§1 第 5 条）。
 4. **建看板**：slug 必须等于第 5 步 `wf.env` 里的 `WF_BOARD`，两侧不一致是 `total_ready=0` 的头号真因（§4 第 1 行）。
 5. **写/校 `wf.env`**：项目 `.hermes/config/wf.env`，字段与看板 slug 对齐；改完 `cat` 一遍核对。
+   - 全部代码只使用 `cc-*`，`WF_AGENT_PREFIX=cc-`；Claude Code 模型仍由用户 cc-switch 自管。
+   - `WF_HERMES_PROGRESS_MODEL/PROVIDER`：进度跟踪模型；`WF_HERMES_REVIEW_MODEL/PROVIDER`：独立审核模型。
+   - 两个角色分别支持显式模型、`inherit-main`（明确继承主会话）、`disabled`（明确停用）。留空 = 未配置，**不等于继承**。
+   - 交互部署缺配置时逐项询问；非交互完成资产安装后打印 `MODEL_CONFIG_REQUIRED role=...`，由用户选择，绝不自动继承。也可用 `--progress-model/--progress-provider`、`--review-model/--review-provider` 在部署时传入。
+   - 主会话配置和 API Key 不由部署器修改；密钥不进入 wf.env。
 6. **可选挂哨兵 cron**（`--with-cron` 时）：先确保包装壳在 `$HERMES_HOME/scripts/`（第 3 步），再：
    ```bash
    hermes cron create "every 5m" --no-agent --name sentinel-<板> --script sentinel-<板>.sh --deliver local
@@ -134,7 +139,7 @@ bash <kit根>/scripts/verify-deploy.sh --project <项目根> --board <板名>
 
 | 症状 | 真因 | 修法 |
 |---|---|---|
-| `total_ready=0` 永远为 0 | 板名不一致（看板 slug ≠ `WF_BOARD`）或 assignee 无车道前缀（`cc-` 业务 / `cx-` 前端） | 对齐 slug 与 `wf.env`；卡片 assignee 改成 `cc-*`（业务，claude 车道）或 `cx-*`（前端，codex 车道）；`wf.env` 的 `WF_AGENT_PREFIX` 必须是逗号列表 `cc-,cx-`，设成单串会让哨兵只认一条车道 |
+| `total_ready=0` 永远为 0 | 板名不一致（看板 slug ≠ `WF_BOARD`）或 assignee 无合法前缀 | 对齐 slug 与 `wf.env`；卡片 assignee 改成 `cc-*`（全部代码均 Claude Code）；`WF_AGENT_PREFIX=cc-`。`cx-*` 已废止，需人工改派，不会自动转换 |
 | `SENTINEL_DEAD no-state` | 哨兵没跑过一次，或包装壳 tick 成功后没补 touch `$HERMES_HOME/logs/sentinel_state.json` 全局心跳 | 先手动跑一次 `sentinel_tick.py`（§3 第 3 条）；检查包装壳是否补了全局心跳（§1 第 4 条） |
 | `claude --agent` 报错 | 角色没装进 `~/.claude/agents/`，或 claude 版本 < 2.1.300 | `bash scripts/install-claude-agents.sh`（§2 第 2 步）；`claude --version` 升级（§1 第 1 条） |
 | `cron create` 报 `unrecognized arguments: --every`（或把名字当 schedule） | schedule 是第一个位置参数，job 名用 `--name`，不是第九个 flag | `hermes cron create "every 5m" --no-agent --name sentinel-<板> --script sentinel-<板>.sh --deliver local`（§1 第 3 条） |

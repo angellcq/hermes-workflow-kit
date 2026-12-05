@@ -43,7 +43,7 @@ bash .hermes/scripts/agent-bridge.sh monitor --task-id t-001
 bash agent-bridge.sh roles
 # 输出：
 #   backend-developer   通用后端开发（跨语言自适应）
-#   frontend-developer  已废弃（前端域 HTML/CSS/JS、Vue 脚本、WinForm 布局移交 cx- Codex 车道）
+#   frontend-developer  已废弃；前端/跨栈由 fullstack-developer 承担（此通用 bridge 不用于全流程路由）
 #   dba                 数据库设计与优化
 #   devops              CI/CD 与部署
 #   test-engineer       测试（单测/集成/E2E）

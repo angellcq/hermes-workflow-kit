@@ -33,4 +33,4 @@ model: sonnet
 - E2E 关键路径测试通过
 - 部署脚本（前后端一起）
 
-> 详细规范同 `backend-developer.md` + `frontend-developer.md`。
+> 详细规范同 `backend-developer.md` 与本文件；前端代码由本角色直接负责，不引用已废弃角色。

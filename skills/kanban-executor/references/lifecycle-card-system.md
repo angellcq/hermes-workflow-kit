@@ -10,12 +10,12 @@
 
 | assignee 前缀 | 归属（卡面「负责人」栏渲染） | 谁执行 |
 |---|---|---|
-| `cc-<角色>`（如 `cc-backend-developer`） | Claude Code（角色名） | 业务域编码 agent（后端/库/业务逻辑/SQL） |
-| `cx-<角色>`（如 `cx-frontend`） | Codex（角色名） | 前端域执行体（HTML/CSS/JS、Vue 脚本、WinForm `*.Designer.cs`） |
-| `hm-<用途>`（如 `hm-analysis`） | Hermes | 主会话自己做（分析/设计/验收/收尾） |
+| `cc-<角色>` | Claude Code（角色名） | 全部前后端代码、SQL、脚本、WinForm 全部文件 |
+| `hm-analysis/hm-design` | Hermes 主会话 | 需求澄清与 PRD/HLD/DD |
+| `hm-progress` | Hermes 进度跟踪 | 独立 cron 跟踪、报告与异常升级 |
+| `hm-verify/hm-delivery` | Hermes 审核 | 独立子进程验收与归档 |
 
-前缀即车道（`cc-` → Claude Code，`cx-` → Codex）；换前缀要**全链路同时改**（建卡命令、派发器白名单、巡检信号、模板示例），
-否则卡会静默变成 `skipped_nonspawnable` 谁也派不动。
+`hm-*` 均为逻辑角色，不注册真实 profile。`cx-*` 已废止；哨兵与派单器只接受 `cc-*`。
 
 单一事实源：卡面负责人手填 = 迟早与 assignee 打架。
 
@@ -25,12 +25,12 @@ ID 规范 `T-<模块>-<阶段码>-<序号>`，阶段码：`AN` 分析 / `HLD` �
 
 | 阶段 | 卡 | Owner | assignee | 前置 | 交接产物 |
 |---|---|---|---|---|---|
-| 需求分析 | `AN-1` 澄清+冻结歧义清单 | Hermes | `hm-analysis` | 无 | PRD + 追踪矩阵（US↔设计↔卡↔验证） |
-| 概要设计 | `HLD-1` | Hermes | `hm-design` | AN-1 | HLD（组件/接口/选型+备选） |
-| 详细设计 | `DD-1` | Hermes | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
+| 需求分析 | `AN-1` 澄清+冻结歧义清单 | Hermes 主会话 | `hm-analysis` | 无 | PRD + 追踪矩阵（US↔设计↔卡↔验证） |
+| 概要设计 | `HLD-1` | Hermes 主会话 | `hm-design` | AN-1 | HLD（组件/接口/选型+备选） |
+| 详细设计 | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
 | 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | DD-1 | 分支 commit + done-flag + DoD 勾选 |
-| 验收测试 | `QA-1` | Hermes（+换模型复核） | `hm-verify` | 全部 DEV | 交付验证报告 + 看板 comment 证据 |
-| 交付收尾 | `CLS-1` | Hermes | `hm-close` | QA-1 | 文档入库 + 追踪矩阵闭环 + 复盘 + 板归档 |
+| 验收测试 | `QA-1` | Hermes 审核 | `hm-verify` | 全部 DEV | 交付验证报告 + 看板 comment 证据 |
+| 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 文档入库 + 追踪矩阵闭环 + 复盘 + 板归档 |
 
 DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边表达，不靠记忆。
 

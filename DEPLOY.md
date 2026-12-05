@@ -38,7 +38,7 @@ test -f "$PROJ/.claude/settings.json" && echo ok   # 项目级 settings 存在
 ```
 
 - **`claude --version`**：低于 2.1.300 时 `--agent` 不认，角色装上也调不到。
-- **`ls ~/.claude/agents/ | wc -l`**：agents 目录常被别的套件塞满（本机实测 187 个，裸名已被占），所以本套件装角色一律加前缀（默认 `cc-`，装到 `~/.claude/agents/cc-<name>.md`）。基线数字用于装完对比——应增加 11（角色库数量）。
+- **`ls ~/.claude/agents/ | wc -l`**：agents 目录常被别的套件塞满（本机实测 187 个，裸名已被占），所以本套件装角色一律加前缀（默认 `cc-`，装到 `~/.claude/agents/cc-<name>.md`）。基线数字用于装完对比——应增加 10（角色库顶层数量）。
 - **`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`**：只影响 agent teams 功能，不影响 `--agent` 单 agent 加载；期望为 1 但缺失时不阻塞部署。
 - **`.claude/settings.json`**：项目级 settings 缺失会导致权限模式不可控（CC 子 agent 写文件在多数权限模式下会被弹窗卡死）。
 
@@ -78,7 +78,7 @@ cp "$SRC/scripts/kanban-watchdog.py" "$LOCALAPPDATA/hermes/scripts/"   # Windows
 # Linux/macOS: cp "$SRC/scripts/kanban-watchdog.py" ~/.hermes/scripts/
 # 注册 cron（monitor 模式：指纹不变不唤醒 agent；变化才跑处置 prompt；CLI 只有 --monitor-script 这个参数名）：
 hermes cron create "every 15m" \
-  "按 kanban-executor 规则处置 monitor 指纹 diff：CLAIM_PENDING 认领悬空 ready 卡；IN_PROGRESS_TIMEOUT 查因重派或 block；DONE_UNVERIFIED 跑验收闭环（git diff 非空+编译通过+白名单核对）后 comment+archive；BLOCKED 仅汇报；BRIDGE_LANE_DEAD/STALE 查 agent-bridge 任务目录判死因；DIAG_ACTIVE 按 diagnostics 项处置（孤儿锁 reclaim 等）。中文简报收尾。" \
+  "你是 Hermes 进度跟踪。只读取并报告 monitor 指纹 diff：CLAIM_PENDING/ASSIGNEE_DRIFT/IN_PROGRESS_TIMEOUT/BLOCKED/BRIDGE_LANE_DEAD/STALE/DIAG_ACTIVE 说明异常并给建议；DONE_UNVERIFIED 只登记为待 Hermes 审核。只允许进度报告与异常评论；禁止 complete/archive/commit/push，禁止代替审核验收。中文简报收尾。" \
   --name kanban-board-watchdog --skill kanban-executor \
   --monitor-script kanban-watchdog.py --deliver "feishu,bot-chat"
 
@@ -99,6 +99,28 @@ cp -r "$SRC/skills/kanban-executor" "$LOCALAPPDATA/hermes/skills/devops/kanban-e
 # ═══ 7. 重启 Hermes 进程 ═══
 # 桌面端/网关/CLI 重启
 ```
+
+### 四之一、Hermes 进度与审核模型配置（P20）
+
+在项目 `.hermes/config/wf.env` 分别配置，互不影响：
+
+```dotenv
+WF_HERMES_PROGRESS_MODEL=
+WF_HERMES_PROGRESS_PROVIDER=
+WF_HERMES_REVIEW_MODEL=
+WF_HERMES_REVIEW_PROVIDER=
+```
+
+每项三选一：显式 `模型 + provider`、`inherit-main`（明确继承主会话）、`disabled`（明确停用）。留空表示未配置，**不是继承**。
+
+部署器行为：
+
+- 交互 TTY：资产部署完成后逐项询问，写入用户明确选择。
+- 非交互：打印 `MODEL_CONFIG_REQUIRED role=progress|review`，不阻塞静态资产部署，也绝不自动继承。
+- `--apply --with-cron` 且进度模型可用时，创建 `hermes-progress-<板>`（每 15 分钟，只读监控 + 报告/评论 prompt），显式模型传 `--model/--provider`。
+- 若部署后才选择进度模型，重新执行一次 `bootstrap-machine.sh --project <项目根> --board <板> --apply --with-cron` 以创建进度 cron。
+- 审核不常驻：由 Hermes 审核上下文执行 `python scripts/hermes_roles.py review --prompt-file <QA任务书> --workdir <项目根>`；模型未配置/停用会拒绝启动。
+- 不修改主会话或 Claude Code 模型配置；API Key 不进入 wf.env、任务卡或 Git。
 
 ## 四、接线入口：项目根 AGENTS.md 追加 §7
 
@@ -141,7 +163,7 @@ PROJ/
     ├── skills/                  ← project-workflow / kanban-executor / codegraph-review / agent-bridge / autonomous-delivery / cross-language
     ├── config/                  ← projects.yaml / languages.yaml / stale-patterns.txt
     ├── scripts/                 ← agent-bridge.sh / pipeline.py / check-references.py 等
-    ├── 通用角色库/              ← 11 个跨项目通用角色 .md
+    ├── 通用角色库/              ← 10 个在用角色 + deprecated 历史角色
     ├── 通用角色库说明.md
     ├── CHANGELOG.md
     └── USAGE.md
@@ -172,7 +194,7 @@ bash tests/run_tests.sh
 bash scripts/bootstrap-machine.sh --project <项目根> --board <板>
 # 期望：末尾 ══ bootstrap 完成：OK=x WARN=y FAIL=0 ══；FAIL 逐条按提示修
 
-# ── 3. 落地（生成 wf.env、装 11 个角色、拷全局件、建看板）──
+# ── 3. 落地（生成 wf.env、装 10 个角色、拷全局件、建看板）──
 bash scripts/bootstrap-machine.sh --project <项目根> --board <板> --apply
 
 # ── 4. 哨兵接线（生成 $HERMES_HOME/scripts/sentinel-<板>.sh 包装壳 + 建哨兵 cron）──
@@ -180,7 +202,7 @@ bash scripts/bootstrap-machine.sh --project <项目根> --board <板> --apply --
 
 # ── 5. 手工建巡检 cron（bootstrap 不管这条，必须手建）──
 hermes cron create "every 15m" \
-  "按 kanban-executor 规则处置 monitor 指纹 diff：CLAIM_PENDING 认领悬空 ready 卡；IN_PROGRESS_TIMEOUT 查因重派或 block；DONE_UNVERIFIED 跑验收闭环（git diff 非空+编译通过+白名单核对）后 comment+archive；BLOCKED 仅汇报；BRIDGE_LANE_DEAD/STALE 查 agent-bridge 任务目录判死因；DIAG_ACTIVE 按 diagnostics 项处置（孤儿锁 reclaim 等）。中文简报收尾。" \
+  "你是 Hermes 进度跟踪。只读取并报告 monitor 指纹 diff：CLAIM_PENDING/ASSIGNEE_DRIFT/IN_PROGRESS_TIMEOUT/BLOCKED/BRIDGE_LANE_DEAD/STALE/DIAG_ACTIVE 说明异常并给建议；DONE_UNVERIFIED 只登记为待 Hermes 审核。只允许进度报告与异常评论；禁止 complete/archive/commit/push，禁止代替审核验收。中文简报收尾。" \
   --name kanban-board-watchdog --skill kanban-executor \
   --monitor-script kanban-watchdog.py --deliver "feishu,bot-chat"
 
@@ -207,9 +229,9 @@ verify-deploy.sh 逐项 FAIL 时，第 7 步各项对应的手工命令对照表
 |--------|---------|------|
 | V1 仓库自检 | `bash tests/run_tests.sh` | `═══ 结果：N 通过 / 0 失败 ═══` |
 | V2 接线自检 | `bash scripts/bootstrap-machine.sh --project <项目根> --board <板>` | `检查结果：OK=x WARN=y FAIL=0` |
-| V3 角色已装 | `ls ~/.claude/agents/cc-*.md \| wc -l` | `11` |
+| V3 角色已装 | `ls ~/.claude/agents/cc-*.md \| wc -l` | `10`（与通用角色库顶层一致） |
 | V4 全局件一致 | `md5sum "$HERMES_HOME/scripts/kanban-watchdog.py" scripts/kanban-watchdog.py`<br>`grep '^version:' "$HERMES_HOME/skills/devops/kanban-executor/SKILL.md" skills/kanban-executor/SKILL.md` | md5 相同；version 相同 |
-| V5 项目资产齐 | `ls <项目根>/.hermes/` | 五目录 + `Hermes制度层.md` + `USAGE.md`；`通用角色库/*.md`=11、`deprecated/*.md`=5 |
+| V5 项目资产齐 | `ls <项目根>/.hermes/` | 五目录 + `Hermes制度层.md` + `USAGE.md`；`通用角色库/*.md`=10、`deprecated/*.md`=6 |
 | V6 板名一致 | `grep '^WF_BOARD=' <项目根>/.hermes/config/wf.env` | 与 `--board` 相同 |
 | V7 看板存在 | `hermes kanban boards` | 输出含 `<板>` |
 | V8 哨兵 cron 存在 | `hermes cron list` | 输出含 `sentinel-<板>` |

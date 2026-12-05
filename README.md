@@ -2,6 +2,8 @@
 
 Hermes 多 Agent 开发工作流套件（**项目级部署**）：制度层（人格内核 + 七阶段流程 + 委派规范 + 军规）+ 模板库 + 通用角色库 + 技能与脚本，覆盖从需求澄清到交付验证的全链路。
 
+**当前职责**：Hermes 主会话负责 S1～S4；独立 cron 负责进度跟踪；独立 Hermes 子进程负责审核与归档。Claude Code 承担全部前后端代码，Codex 不再参与全流程。进度/审核模型在项目部署时分别配置，可选择显式模型、明确继承主会话或停用；缺失不自动继承。
+
 ## 架构总览（项目级部署）
 
 ```
@@ -13,7 +15,7 @@ Hermes 多 Agent 开发工作流套件（**项目级部署**）：制度层（�
     ├── skills/                  ← project-workflow / kanban-executor / codegraph-review / agent-bridge / autonomous-delivery / cross-language
     ├── config/                  ← projects.yaml / languages.yaml / stale-patterns.txt
     ├── scripts/                 ← agent-bridge.sh / pipeline.py / check-references.py 等
-    ├── 通用角色库/              ← 16 个跨项目通用角色 .md
+    ├── 通用角色库/              ← 10 个在用 + deprecated 历史角色
     ├── 通用角色库说明.md
     └── CHANGELOG.md / USAGE.md
 ```
