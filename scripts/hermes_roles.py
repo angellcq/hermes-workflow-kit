@@ -128,7 +128,7 @@ def main(argv=None) -> int:
            "--query-file", args.prompt_file,
            "--in", args.workdir,
            *model_args]
-    _log(f"[hermes_roles] review 调用: {' '.join(cmd)}")
+    _log(f"[hermes_roles] review 调用: model_source={status}, {' '.join(cmd)}")
     completed = subprocess.run(cmd)  # stdout/stderr 原样透传，不捕获
     return completed.returncode
 

@@ -602,8 +602,18 @@ ensure_role_model_keys() {
     done
     if [[ -n "$_m" ]]; then
       [[ -z "$_added" ]] && { echo "# ── 角色模型显式选择（bootstrap-machine.sh 于 $TS 询问写入）──" >> "$_wfe"; _added=1; }
-      printf '%s=%s\n' "$_key" "$_m" >> "$_wfe"
-      [[ -n "$_p" ]] && printf '%s=%s\n' "${_key%_MODEL}_PROVIDER" "$_p" >> "$_wfe"
+      if grep -qE "^${_key}=" "$_wfe"; then
+        sed -i "s|^${_key}=.*|${_key}=${_m//&/\\&}|" "$_wfe"   # 键已存在（含空占位行）→ 原地替换
+      else
+        printf '%s=%s\n' "$_key" "$_m" >> "$_wfe"              # 键缺失 → 追加
+      fi
+      if [[ -n "$_p" ]]; then
+        if grep -qE "^${_key%_MODEL}_PROVIDER=" "$_wfe"; then
+          sed -i "s|^${_key%_MODEL}_PROVIDER=.*|${_key%_MODEL}_PROVIDER=${_p//&/\\&}|" "$_wfe"   # 键已存在（含空占位行）→ 原地替换
+        else
+          printf '%s=%s\n' "${_key%_MODEL}_PROVIDER" "$_p" >> "$_wfe"                            # 键缺失 → 追加
+        fi
+      fi
       echo "[apply] wf.env 已写入显式选择：$_key=$_m${_p:+，${_key%_MODEL}_PROVIDER=$_p}"
     fi
   done

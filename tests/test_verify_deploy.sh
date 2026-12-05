@@ -352,7 +352,9 @@ rm -rf "$N_REPO"
 echo "══ T15 V4 换行符归一（CRLF 副本内容相同不误报） ══"
 KE_DIR="$FAKE_HH/skills/devops/kanban-executor"
 if [[ -f "$KE_DIR/SKILL.md" ]]; then
-  printf '%s\n' "$(sed 's/\r$//' "$KE_DIR/SKILL.md" | sed 's/$/\r/')" > "$KE_DIR/SKILL.md"
+  # 就地逐行转换（先去已有行尾 CR，再给每行补 CR）——不用 $() 捕获回写：
+  # 命令替换会剥掉全部结尾换行，源文件若以空行结尾会被丢行，转换后内容不再等价。
+  sed -i -e 's/\r$//' -e 's/$/\r/' "$KE_DIR/SKILL.md"
   T15_OUT=$(env "HERMES_HOME=$FAKE_HH" "HERMES_BIN=$TMPD/fakebin/hermes" \
     "CC_AGENTS_DIR=$TMP/agents" "PATH=$TMPD/fakebin:$PATH" \
     bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --skip-repo-tests --skip-watchdog 2>&1)
