@@ -184,7 +184,9 @@ for f in tests/test_sentinel.sh tests/test_watchdog_signals.sh tests/test_instal
   fi
   SC_OUT=$(bash "$f" 2>&1)
   SC_RC=$?
+  # 优先提取「结果：N 通过」；若无则退回「结果: PASS (pass=N)」（如静态断言脚本）。
   SC_PASS=$(echo "$SC_OUT" | sed -n 's/.*═══ 结果：\([0-9]*\) 通过.*/\1/p' | tail -1)
+  [[ -z "${SC_PASS:-}" ]] && SC_PASS=$(echo "$SC_OUT" | sed -n 's/.*(pass=\([0-9]*\)).*/\1/p' | tail -1)
   if [[ "$SC_RC" -eq 0 && "${SC_PASS:-0}" -ge 1 ]]; then
     ok "$(basename "$f")（$SC_PASS 断言通过）"
   else
