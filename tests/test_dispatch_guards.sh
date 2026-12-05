@@ -19,11 +19,14 @@
 #   B8 agents 目录无该角色   → 参数不含 --agent；日志含「角色加载：跳过」；卡仍 done
 #   B9 ENABLE=0（角色文件在）→ 参数不含 --agent
 #   B10 PERMISSION_MODE=off  → 参数不含 --permission-mode
-#   B11 cx- 卡                 → 走 codex 车道（假 codex 被调、含 -s workspace-write、
-#                                可写根收成单根的两个 -c、TASK.md 经 stdin 传、
-#                                claude 未被调、卡正常 done）
+#   B11 cx-* 直接派单          → 已废止：unblock/claim 之前 exit 2，卡保持 ready，
+#                                claude/codex 均未被调用（v5.0-P20 Claude 单车道）
 #   B12 审计卡（标题含 [audit]）零产出 → 退出码 0，卡 done，摘要含 audit（D6=B）
 #   B13 AUDIT_CARD=1（标题无标记）零产出 → 退出码 0，卡 done，TASK.md 含审计卡模式段
+#   B14 worker 只改不提交      → 守卫⑥仍判 produced（工作区指纹变化），不再代提交
+#                                （HEAD 不前进），退出码 0，卡 done
+#   B15 静态                   → 无 Codex 车道/沙箱/代提交残留；TASK.md 无前端禁改，
+#                                只留全代码域边界
 #
 # ⚠ 路径形态陷阱（实测踩过）：传给**原生程序**（git、假执行器内的 git、
 # dispatch-lane.sh 的 project_dir 参数）的路径必须是 C:/... 形式；
@@ -358,36 +361,24 @@ RC=$?
 if grep -- "--permission-mode" "$CALL_LOG" >/dev/null 2>&1; then bad "B10 不应传 --permission-mode：$(cat "$CALL_LOG")"; else ok "B10 不传 --permission-mode"; fi
 if [[ "$RC" -eq 0 ]]; then ok "B10 退出码 0"; else bad "B10 退出码期望 0，实际 $RC；输出：$OUT"; fi
 
-echo "── B11 cx- 卡走 codex 车道：沙箱 + TASK.md 经 stdin ──"
-B11=$(new_card "B11 cx 车道前端卡")
+echo "── B11 cx-* 直接派单已废止：claim 前 exit 2，卡保持 ready ──"
+# v5.0-P20 Claude 单车道：cx-* 不再是合法路由。拒绝必须发生在 unblock/claim
+# 之前——卡状态一字不动（仍 ready），两个执行器都没被调。CODEX_BIN 仍注入假
+# 替身：万一未来有人把 codex 分支加回来，这条断言立刻抓到。
+B11=$(new_card "B11 cx 废止路由卡")
 : > "$CALL_LOG"; : > "$CODEX_CALL_LOG"; : > "$CODEX_STDIN_LOG"
-B11_LOG="$TMP/b11.log"
-FAKE_CODEX_CALLS="$CODEX_CALL_LOG" FAKE_CODEX_STDIN="$CODEX_STDIN_LOG" FAKE_CODEX_MODE=commit \
-  FAKE_CLAUDE_CALLS="$CALL_LOG" FAKE_CLAUDE_MODE=none FAKE_CLAUDE_REPO="$REPO_NATIVE" \
+OUT=$(FAKE_CLAUDE_MODE=none FAKE_CODEX_CALLS="$CODEX_CALL_LOG" FAKE_CODEX_STDIN="$CODEX_STDIN_LOG" \
+  FAKE_CLAUDE_CALLS="$CALL_LOG" FAKE_CLAUDE_REPO="$REPO_NATIVE" \
   CODEX_BIN="$FAKE_CODEX" CLAUDE_BIN="$FAKE_CLAUDE" \
   WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
-  bash scripts/dispatch-lane.sh "$B11" cx-frontend "B11 前端任务：调整页面标记与样式" "$REPO_NATIVE" "$TEST_BOARD" > "$B11_LOG" 2>&1
+  bash scripts/dispatch-lane.sh "$B11" cx-frontend "B11 前端任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
 RC=$?
 B11_SHOW=$(card_show "$B11")
-if [[ "$RC" -eq 0 ]]; then ok "B11 退出码 0"; else bad "B11 退出码期望 0，实际 $RC；输出：$(cat "$B11_LOG")"; fi
-if [[ -s "$CODEX_CALL_LOG" ]]; then ok "B11 假 codex 被调用"; else bad "B11 假 codex 未被调用（cx- 卡没进 codex 车道）：$(cat "$B11_LOG")"; fi
-if grep -q -- "exec" "$CODEX_CALL_LOG" 2>/dev/null; then ok "B11 调用含 codex exec 子命令"; else bad "B11 调用缺 exec：$(cat "$CODEX_CALL_LOG" 2>/dev/null)"; fi
-if grep -q -- "-s workspace-write" "$CODEX_CALL_LOG" 2>/dev/null; then ok "B11 沙箱参数 -s workspace-write"; else bad "B11 沙箱参数缺失：$(cat "$CODEX_CALL_LOG" 2>/dev/null)"; fi
-if grep -q -- "sandbox_workspace_write.exclude_slash_tmp=true" "$CODEX_CALL_LOG" 2>/dev/null \
-   && grep -q -- "sandbox_workspace_write.exclude_tmpdir_env_var=true" "$CODEX_CALL_LOG" 2>/dev/null; then
-  ok "B11 可写根收成单根（Windows restricted-token 沙箱的硬前提）"
-else
-  bad "B11 缺单根修正参数（真机实测：三根会报 split writable root sets，工人 exec 全废）：$(cat "$CODEX_CALL_LOG" 2>/dev/null)"
-fi
-if grep -Eq -- " -$" "$CODEX_CALL_LOG" 2>/dev/null; then ok "B11 以 '-' 结尾（指令从 stdin 读）"; else bad "B11 缺 stdin 位置参数：$(cat "$CODEX_CALL_LOG" 2>/dev/null)"; fi
-if grep -q -- "--agent" "$CODEX_CALL_LOG" 2>/dev/null; then bad "B11 codex 不应收到 --agent：$(cat "$CODEX_CALL_LOG")"; else ok "B11 codex 未收到 --agent"; fi
-if [[ -s "$CODEX_STDIN_LOG" ]] && grep -q "## 车道" "$CODEX_STDIN_LOG" && grep -q "codex" "$CODEX_STDIN_LOG" && grep -q "B11 前端任务" "$CODEX_STDIN_LOG"; then
-  ok "B11 TASK.md 经 stdin 传入且含车道段"
-else
-  bad "B11 stdin 内容异常：$(head -20 "$CODEX_STDIN_LOG" 2>/dev/null)"
-fi
-if [[ ! -s "$CALL_LOG" ]]; then ok "B11 claude 未被误调（车道隔离）"; else bad "B11 claude 被调用了：$(cat "$CALL_LOG")"; fi
-if echo "$B11_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B11 卡 done（复用三态产出校验）"; else bad "B11 卡状态异常：$(echo "$B11_SHOW" | head -3)"; fi
+if [[ "$RC" -eq 2 ]]; then ok "B11 退出码 2（实际 $RC）"; else bad "B11 退出码期望 2，实际 $RC；输出：$OUT"; fi
+if echo "$OUT" | grep -q "已废止"; then ok "B11 日志明确 cx 已废止"; else bad "B11 日志缺废止说明：$OUT"; fi
+if [[ ! -s "$CALL_LOG" ]]; then ok "B11 claude 未被调用"; else bad "B11 claude 被调用了：$(cat "$CALL_LOG")"; fi
+if [[ ! -s "$CODEX_CALL_LOG" ]]; then ok "B11 codex 未被调用（执行器整体废止）"; else bad "B11 codex 被调用了：$(cat "$CODEX_CALL_LOG")"; fi
+if echo "$B11_SHOW" | grep -q "^  status:[[:space:]]*ready"; then ok "B11 卡保持 ready（unblock/claim 之前拒绝）"; else bad "B11 卡状态不是 ready：$(echo "$B11_SHOW" | head -3)"; fi
 fi
 
 # ── B12/B13：审计卡零改动放行（D6=B）──
@@ -417,31 +408,34 @@ if echo "$B13_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B13 卡 don
 if grep -q "审计卡模式" <<<"$OUT"; then ok "B13 日志含审计卡模式（TASK.md 已带只读约束）"; else bad "B13 日志缺审计卡模式：$OUT"; fi
 
 echo ""
-echo "── B14 守卫⑤b：worker 只改文件不提交 → 派单器代提交 ──"
-# linked worktree 的真实 gitdir 在工作目录外，codex 沙箱写不进去（实测四种写法全败），
-# worker 只能交回脏工作区。代提交必须在沙箱外把它落成提交，否则 produced 只是"未提交
-# 改动"。这里用假执行器只改已跟踪文件、不提交，验证代提交真的发生且 HEAD 前进。
-B14=$(new_card "B14 代提交（worker 漏提交）")
+echo "── B14 守卫⑥对未提交产出：worker 只改文件不提交 → 仍 produced，无代提交 ──"
+# v5.0-P20 删除代提交（守卫⑤b）：其存在理由是 codex 沙箱写不进 worktree 的
+# gitdir，单车道下理由消失，产出闭环交还 worker（DISPATCH_PROMPT 要求提交）。
+# 守卫⑥语义必须不变：已跟踪文件被改 → 工作区指纹变化 → produced，卡 done；
+# 同时断言派单器不再代为提交（HEAD 不前进、日志无代提交痕迹）。
+B14=$(new_card "B14 未提交产出放行")
 B14_HEAD_BEFORE="$(git -C "$REPO_NATIVE" rev-parse HEAD)"
 OUT=$(FAKE_CLAUDE_MODE=dirty_tracked CLAUDE_BIN="$FAKE_CLAUDE" WF_BOARD="$TEST_BOARD" WF_REPO="$REPO_NATIVE" WF_PYTHON="$PY" WF_HERMES="$HERMES_BIN" \
-  bash scripts/dispatch-lane.sh "$B14" backend-developer "B14 代提交任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
+  bash scripts/dispatch-lane.sh "$B14" backend-developer "B14 未提交产出任务" "$REPO_NATIVE" "$TEST_BOARD" 2>&1)
 RC=$?
 B14_HEAD_AFTER="$(git -C "$REPO_NATIVE" rev-parse HEAD)"
 B14_SHOW=$(card_show "$B14")
 if [[ "$RC" -eq 0 ]]; then ok "B14 退出码 0"; else bad "B14 退出码期望 0，实际 $RC；输出：$OUT"; fi
 if echo "$B14_SHOW" | grep -q "^  status:[[:space:]]*done"; then ok "B14 卡 done"; else bad "B14 卡状态异常"; fi
-if grep -q "代提交：完成" <<<"$OUT"; then ok "B14 日志含代提交完成"; else bad "B14 日志缺代提交痕迹：$(tail -5 <<<"$OUT")"; fi
-if [[ "$B14_HEAD_BEFORE" != "$B14_HEAD_AFTER" ]]; then ok "B14 HEAD 已前进（代提交落库）"; else bad "B14 HEAD 未变，代提交没发生"; fi
-if git -C "$REPO_NATIVE" log -1 --format=%s | grep -q "kanban $B14"; then ok "B14 提交信息带卡号"; else bad "B14 提交信息缺卡号：$(git -C "$REPO_NATIVE" log -1 --format=%s)"; fi
+if echo "$B14_SHOW" | grep -q "produced"; then ok "B14 摘要含 produced（工作区指纹变化仍算产出）"; else bad "B14 摘要缺 produced：$(echo "$B14_SHOW" | head -8)"; fi
+if [[ "$B14_HEAD_BEFORE" == "$B14_HEAD_AFTER" ]]; then ok "B14 HEAD 未前进（派单器不再代提交）"; else bad "B14 HEAD 前进了，代提交仍在发生"; fi
+if grep -q "代提交" <<<"$OUT"; then bad "B14 日志仍有代提交痕迹：$(tail -5 <<<"$OUT")"; else ok "B14 日志无代提交痕迹"; fi
 
 echo ""
-echo "── B15 静态：codex 车道 TASK.md 带 PowerShell/沙箱约束；--add-dir 只给项目内 .git ──"
-# 实测：codex 的 shell 是 PowerShell（&& 直接语法报错）、沙箱只放行工作目录写、
-# worktree 的 gitdir 加不进去。这些约束必须写进 TASK.md，且不能对 worktree 传
-# 无用的 --add-dir（会让日志误导成"已放行"）。
-if grep -q "执行环境（codex 车道" scripts/dispatch-lane.sh; then ok "B15 TASK.md 含 codex 执行环境段"; else bad "B15 缺 codex 执行环境段"; fi
-if grep -q 'PowerShell' scripts/dispatch-lane.sh; then ok "B15 执行环境段点名 PowerShell"; else bad "B15 未点名 PowerShell"; fi
-if grep -q 'rev-parse --git-dir' scripts/dispatch-lane.sh; then ok "B15 用 rev-parse --git-dir 区分普通仓/worktree"; else bad "B15 缺 gitdir 判据"; fi
+echo "── B15 静态：单车道无 Codex 残留；TASK.md 无前端禁改 ──"
+# v5.0-P20：Codex 专属分支/配置/沙箱约束/代提交整体删除；TASK.md 只保留
+# "全代码域"边界（files_scope 控制文件），不再按前后端禁改。
+if grep -qF "执行环境（codex 车道" scripts/dispatch-lane.sh; then bad "B15 仍有 codex 车道执行环境段"; else ok "B15 codex 执行环境段已删除"; fi
+if grep -qE 'CODEX_BIN|WF_CODEX_SANDBOX|sandbox_workspace_write' scripts/dispatch-lane.sh; then bad "B15 仍有 codex 配置/沙箱残留"; else ok "B15 codex 配置与沙箱参数已删除"; fi
+if grep -qF "maybe_commit_worker_output" scripts/dispatch-lane.sh; then bad "B15 仍有代提交逻辑"; else ok "B15 worktree 代提交逻辑已删除"; fi
+if grep -qF "*.Designer.cs" scripts/dispatch-lane.sh; then bad "B15 TASK.md 仍有前端禁改域"; else ok "B15 TASK.md 无前端禁改（只留全代码域边界）"; fi
+if grep -qF "cx- 前端车道" scripts/dispatch-lane.sh; then bad "B15 仍引用 cx- 前端车道"; else ok "B15 无 cx- 前端车道引用"; fi
+if grep -qF "全代码域" scripts/dispatch-lane.sh; then ok "B15 TASK.md 保留全代码域边界"; else bad "B15 缺全代码域边界"; fi
 
 echo ""
 echo "═══ 结果：$PASS 通过 / $FAIL 失败 ═══"

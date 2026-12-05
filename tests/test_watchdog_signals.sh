@@ -5,7 +5,10 @@
 #   W1 state 文件不存在            → 输出含 SENTINEL_DEAD no-state
 #   W2 state 文件 mtime 1 小时前    → 输出含 SENTINEL_DEAD age=
 #   W3 state 文件刚写              → 不出现 SENTINEL_DEAD
-#   W4 ready 卡 assignee 为空 → 含 ASSIGNEE_DRIFT <tid> empty；cc-x / cx-x 卡 → 不出现
+#   W4 ready 卡 assignee 为空 → 含 ASSIGNEE_DRIFT <tid> empty；cc-x 卡 → 不出现；
+#      cx-x 卡 → 出现（cx 已废止路由）；hm-verify 卡 → 不出现（hm-* 是合法的
+#      Hermes 逻辑角色，非真 profile，不应判漂移；run_wd 显式 WF_AGENT_PREFIX=cc-
+#      钉住单车道配置——watchdog 按环境变量解析前缀，与部署侧 wf.env 一致）
 #
 # ⚠ 路径形态陷阱（实测踩过）：传给原生程序（python）的路径必须 C:/... 形式，
 # 测试里组装路径先过 cygpath -m。watchdog 通过 WF_STATE_FILE 环境变量接受
@@ -39,9 +42,10 @@ WD_SCRIPT="$(cygpath -m "$ROOT/scripts/kanban-watchdog.py" 2>/dev/null \
 # state 文件路径同样归一（watchdog 读环境变量后用 pathlib 打开）
 STATE_FILE="$(cygpath -m "$TMP/state.json" 2>/dev/null || echo "$TMP/state.json")"
 
-# 统一跑法：WF_STATE_FILE 指临时目录，隔离真哨兵状态
+# 统一跑法：WF_STATE_FILE 指临时目录，隔离真哨兵状态；WF_AGENT_PREFIX=cc- 钉住
+# 单车道配置（v5.0-P20）：watchdog 按环境变量解析前缀，cx-* 由此判为漂移路由。
 run_wd() {
-  WF_STATE_FILE="$STATE_FILE" "$PY" "$WD_SCRIPT" --board "$TEST_BOARD" 2>&1
+  WF_AGENT_PREFIX=cc- WF_STATE_FILE="$STATE_FILE" "$PY" "$WD_SCRIPT" --board "$TEST_BOARD" 2>&1
 }
 
 cleanup_env() {
@@ -93,8 +97,11 @@ TID_A=$(hermes kanban --board "$TEST_BOARD" create "W4 漂移卡（无 assignee�
 # 卡 B：assignee = cc-x（claude 车道前缀，应放行）
 TID_B=$(hermes kanban --board "$TEST_BOARD" create "W4 正常卡（cc-x）" --assignee cc-x 2>/dev/null \
   | awk '/^Created /{print $2}')
-# 卡 C：assignee = cx-x（codex 车道前缀，同样应放行——多前缀 P11）
-TID_C=$(hermes kanban --board "$TEST_BOARD" create "W4 正常卡（cx-x）" --assignee cx-x 2>/dev/null \
+# 卡 C：assignee = cx-x（已废止路由，单车道下应报 ASSIGNEE_DRIFT）
+TID_C=$(hermes kanban --board "$TEST_BOARD" create "W4 废止路由卡（cx-x）" --assignee cx-x 2>/dev/null \
+  | awk '/^Created /{print $2}')
+# 卡 D：assignee = hm-verify（hm-* 是合法 Hermes 逻辑角色，不是真 profile，应放行）
+TID_D=$(hermes kanban --board "$TEST_BOARD" create "W4 逻辑角色卡（hm-verify）" --assignee hm-verify 2>/dev/null \
   | awk '/^Created /{print $2}')
 OUT=$(run_wd)
 if [[ -n "$TID_A" ]] && echo "$OUT" | grep -q "ASSIGNEE_DRIFT $TID_A empty"; then
@@ -107,10 +114,15 @@ if [[ -n "$TID_B" ]] && ! echo "$OUT" | grep -q "ASSIGNEE_DRIFT $TID_B"; then
 else
   bad "W4b cc-x 卡不应报 ASSIGNEE_DRIFT；输出：$OUT"
 fi
-if [[ -n "$TID_C" ]] && ! echo "$OUT" | grep -q "ASSIGNEE_DRIFT $TID_C"; then
-  ok "W4c cx-x 卡不报 ASSIGNEE_DRIFT（多前缀生效）"
+if [[ -n "$TID_C" ]] && echo "$OUT" | grep -q "ASSIGNEE_DRIFT $TID_C"; then
+  ok "W4c cx-x 卡报 ASSIGNEE_DRIFT（cx 不再是合法路由）"
 else
-  bad "W4c cx-x 卡不应报 ASSIGNEE_DRIFT；输出：$OUT"
+  bad "W4c cx-x 卡应报 ASSIGNEE_DRIFT；输出：$OUT"
+fi
+if [[ -n "$TID_D" ]] && ! echo "$OUT" | grep -q "ASSIGNEE_DRIFT $TID_D"; then
+  ok "W4d hm-verify 卡不报 ASSIGNEE_DRIFT（hm-* 是合法逻辑角色）"
+else
+  bad "W4d hm-verify 卡不应报 ASSIGNEE_DRIFT；输出：$OUT"
 fi
 
 echo ""

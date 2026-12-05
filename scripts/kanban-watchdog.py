@@ -83,16 +83,21 @@ BRIDGE_TASK_BASE = Path(
     )
 )
 
-# 哨兵工人的 assignee 前缀（P3B 新增；P11 起支持多车道前缀 cc-/cx-，逗号可配）。
-# 卡必须是 cc-<角色>（claude 车道）或 cx-<角色>（codex 车道）才归哨兵管；真实 Hermes
-# profile 名的卡会被网关内置 dispatcher 抢走（profile_exists 为真 → spawn Hermes worker），
-# 与哨兵双跑同一张卡、双写同一批文件。
-# 注意：wf.env 里 WF_AGENT_PREFIX=cc-,cx- 是逗号列表，直接 startswith(单串) 恒 False
+# 哨兵工人的 assignee 前缀（P3B 新增；v5.0-P20 单车道，默认只有 cc-，逗号可配）。
+# 卡必须是 cc-<角色>（claude 车道）才归哨兵管；hm-<角色> 是合法的 Hermes 逻辑
+# 角色，由网关按逻辑角色自行派发、不经哨兵，前缀本身不算漂移；cx-（codex）
+# 路由已废止，仍判漂移。真实 Hermes profile 名的卡会被网关内置 dispatcher 抢走
+# （profile_exists 为真 → spawn Hermes worker），与哨兵双跑同一张卡、双写同一批文件。
+# 注意：wf.env 里 WF_AGENT_PREFIX 可能是逗号列表，直接 startswith(单串) 恒 False
 # → 全部卡误判漂移，所以这里与 card-sentinel.py 用同一套拆元组的逻辑。
 def _split_prefixes(raw: str) -> tuple:
     return tuple(p.strip() for p in raw.split(",") if p.strip())
 
-WF_AGENT_PREFIXES = _split_prefixes(os.environ.get("WF_AGENT_PREFIX", "cc-,cx-")) or ("cc-",)
+WF_AGENT_PREFIXES = _split_prefixes(os.environ.get("WF_AGENT_PREFIX", "cc-")) or ("cc-",)
+
+# hm- 前缀 = Hermes 逻辑角色（如 hm-verify），不经哨兵派发；仅豁免前缀判据，
+# 真实 profile 名命中仍照常报漂移（见 board_lines 的 real_profiles 判据）。
+HERMES_ROLE_PREFIX = "hm-"
 
 # 哨兵状态文件（P3B 新增）。sentinel_tick.py 每 tick touch 它；
 # watchdog 按 mtime 判哨兵是否还活着。测试用 WF_STATE_FILE 指到临时目录。
@@ -188,11 +193,15 @@ def board_lines(board: str | None) -> list[str]:
             # P3B 新增 ASSIGNEE_DRIFT（与上面 CLAIM_PENDING 有意并存，同一张卡可两行）：
             # CLAIM_PENDING 说"没人认领"，ASSIGNEE_DRIFT 说"有被网关抢单风险"，
             # 语义不同、处置不同（前者补派 lane，后者立即改 assignee）。
-            # 命中：assignee 为空 / 不以车道前缀开头（cc- 或 cx-）/ 是真实 Hermes profile 名。
+            # 命中：assignee 为空 / 配置车道前缀（WF_AGENT_PREFIXES）与 hm- 逻辑角色
+            # 前缀（HERMES_ROLE_PREFIX）都不匹配 / 是真实 Hermes profile 名。
             assignee = t.get("assignee") or ""
             drift = (
                 not assignee
-                or not assignee.startswith(WF_AGENT_PREFIXES)
+                or (
+                    not assignee.startswith(WF_AGENT_PREFIXES)
+                    and not assignee.startswith(HERMES_ROLE_PREFIX)
+                )
                 or assignee in real_profiles
             )
             if drift:

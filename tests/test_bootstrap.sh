@@ -4,13 +4,20 @@
 #
 # ⚠ 绝对不许碰真实的 ~/.claude/agents、真实 $HERMES_HOME、真实 cron——
 #   HERMES_HOME/项目目录全用临时目录伪造；hermes 用 PATH 注入的 FAKE 假命令。
-# 8 条断言（T7 md5 反斜杠路径不误报；T8 技能备份落 skills/ 之外）：
+# 10 条断言（T7 md5 反斜杠路径不误报；T8 技能备份落 skills/ 之外；
+#   T9/T10 双车道角色模型）：
 #   T1 默认（无 --apply）跑完：项目目录零写入（find|sort 前后一致）+ 输出含 OK/WARN/FAIL 计数行
 #   T2 --apply：wf.env 生成，WF_BOARD=传入板名，三条路径均为 C:/ 形式（不含 /c/）
 #   T3 --apply 二次运行：wf.env 内容不变（幂等），且存在 .wf.env.bak.* 备份
 #   T4 --apply 时 wf.env 已有 WF_MAX_CONCURRENT=9：二次运行后仍是 9（不覆盖用户值）
 #   T5 --board 与已有 wf.env 的 WF_BOARD 不一致：输出含 MISMATCH/板名不匹配 且返回非 0
 #   T6 --with-cron 被 FAKE hermes 接住：断言参数含 every 5m / --no-agent / --script sentinel-<board>.sh
+#   T9 无角色模型的非交互 --apply：rc=0，progress/review 双双报 MODEL_CONFIG_REQUIRED，
+#      且绝不自动继承（wf.env 不出现任何非空 WF_HERMES_*_MODEL/PROVIDER 值）
+#   T10 --apply --with-cron 带角色模型（隔离 HOME）：wf.env 落三键
+#      WF_HERMES_PROGRESS_MODEL/PROVIDER + WF_HERMES_REVIEW_MODEL=disabled；
+#      FAKE hermes 收到 progress cron create（--model model-a --provider provider-a
+#      + monitor 包装壳）；review disabled → 无任何 review 车道的 cron/模型调用
 # 输出契约：═══ 结果：<N> 通过 ═══（run_tests.sh 容错注册块按此解析）
 set -uo pipefail
 
@@ -182,6 +189,75 @@ if [[ "$BAK_HIT" -ge 1 && "$STRAY" -eq 0 ]] \
   ok "备份落 .skill-backups/（$BAK_HIT 份），skills/ 下零 bak，正本已更新"
 else
   bad "技能备份位置不对：.skill-backups=$BAK_HIT，skills/ 下 bak=$STRAY"
+fi
+
+echo "══ T9 无角色模型 --apply：MODEL_CONFIG_REQUIRED 双报 + 拒绝自动继承 ══"
+# 非交互且未传任何角色模型：不熔断（rc=0），progress/review 双双报
+# MODEL_CONFIG_REQUIRED，且绝不静默自动继承（输出不得出现 MODEL_AUTO_INHERIT）。
+T9_OUT=$("${COMMON_ENV[@]}" bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --apply 2>&1)
+T9_RC=$?
+if [[ "$T9_RC" -eq 0 ]] \
+   && echo "$T9_OUT" | grep -q 'MODEL_CONFIG_REQUIRED role=progress' \
+   && echo "$T9_OUT" | grep -q 'MODEL_CONFIG_REQUIRED role=review' \
+   && ! echo "$T9_OUT" | grep -q 'MODEL_AUTO_INHERIT'; then
+  ok "rc=0，progress/review 双报 MODEL_CONFIG_REQUIRED，无 MODEL_AUTO_INHERIT"
+else
+  echo "$T9_OUT" | tail -5
+  bad "无角色模型 --apply 判定不对（rc=$T9_RC）：缺 MODEL_CONFIG_REQUIRED 或出现 MODEL_AUTO_INHERIT"
+fi
+
+echo "══ T10 角色模型双车道：progress cron 带模型 + review disabled ══"
+# T-KIT-P19 双车道：--progress-model/--progress-provider 落 wf.env 三键；
+# progress 车道 cron 用 every 15m 且带上模型与监控壳参数；--review-model disabled
+# → review 车道静默：无任何 review 车道的 cron/模型调用（FAKE hermes 参数日志零 review）。
+: > "$FAKE_ARGS_LOG"
+T10_OUT=$("${COMMON_ENV[@]}" bash "$SCRIPT" --project "$PROJ" --board "$BOARD" --apply --with-cron \
+  --progress-model model-a --progress-provider provider-a --review-model disabled 2>&1)
+T10_RC=$?
+ARGS10=$(cat "$FAKE_ARGS_LOG" 2>/dev/null || true)
+if grep -q '^WF_HERMES_PROGRESS_MODEL=model-a$' "$WFE" \
+   && grep -q '^WF_HERMES_PROGRESS_PROVIDER=provider-a$' "$WFE" \
+   && grep -q '^WF_HERMES_REVIEW_MODEL=disabled$' "$WFE"; then
+  ok "wf.env 落三键：PROGRESS_MODEL/PROGRESS_PROVIDER=model-a/provider-a + REVIEW_MODEL=disabled"
+else
+  echo "$T10_OUT" | tail -5
+  grep -E '^WF_HERMES_' "$WFE" || echo "(wf.env 无 WF_HERMES_* 键)"
+  bad "wf.env 缺角色模型三键（rc=$T10_RC）"
+fi
+# progress cron create 契约：schedule=every 15m（角色车道轮询更密），同一行必须带上
+# --model model-a --provider provider-a 与监控包装壳 --monitor-script progress-$BOARD.sh
+# （FAKE hermes 每次调用一行，分不开行就验不出 CLI 契约——同 T6 的同-invoke 断言思路）
+if echo "$ARGS10" | grep -E "cron create" | grep -F "every 15m" | grep -F -- "--model model-a" \
+   | grep -F -- "--provider provider-a" | grep -F -- "--monitor-script progress-$BOARD.sh" >/dev/null; then
+  ok "progress cron create：every 15m + --model/--provider + 监控壳 progress-$BOARD.sh"
+else
+  echo "--- FAKE hermes 收到的参数 ---"; echo "$ARGS10" | head -20
+  bad "progress cron create 契约不对（rc=$T10_RC）"
+fi
+if ! echo "$ARGS10" | grep -q "review"; then
+  ok "review disabled：FAKE hermes 零 review 车道调用"
+else
+  bad "review=disabled 仍有 review 调用：$(echo "$ARGS10" | grep review | head -3)"
+fi
+
+echo "══ T11 静态：cron create 不许传 --prompt（schedule/提示词必须位置参数） ══"
+# hermes cron create 不支持 --prompt 旗标——提示词/schedule 都是位置参数。
+# 误传会被真 hermes 拒收（参数解析失败），这里静态扫源码防回归：
+# bootstrap-machine.sh 中 cron create 调用点不得出现 --prompt 旗标。
+HITS=$(grep -n -- '--prompt' "$SCRIPT" | grep -vE '^[0-9]+:[[:space:]]*#')
+if [[ -n "$HITS" ]]; then
+  bad "bootstrap-machine.sh 向 hermes cron create 传了不支持的 --prompt（必须位置参数）：$(echo "$HITS" | head -3)"
+else
+  ok "bootstrap-machine.sh 无 --prompt 旗标（cron create 参数全部合规）"
+fi
+# 进度提示词必须是 schedule 后紧跟的引号位置参数（hermes cron create 无 --prompt 旗标，
+# 提示词走 "every 15m" 之后的第二个位置参数），且同一调用邻近 --name hermes-progress。
+PROG_CREATE="$(grep -A6 -F 'cron create "every 15m"' "$SCRIPT" || true)"
+if echo "$PROG_CREATE" | grep -qF '"$_PROGRESS_PROMPT"' \
+   && echo "$PROG_CREATE" | grep -qF 'hermes-progress-'; then
+  ok "progress cron create：提示词为 every 15m 后紧跟的引号位置参数，邻近 --name hermes-progress"
+else
+  bad "progress cron create 形态不对：缺 every 15m 后的引号位置提示词或邻近 --name hermes-progress"
 fi
 
 echo ""

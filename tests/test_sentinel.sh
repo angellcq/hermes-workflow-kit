@@ -6,9 +6,11 @@
 # 自建一次性看板（kit-p3-selftest-$$ 随机后缀），结束归档清理。
 #
 # 8 个场景、12 个断言：
+#   S0 静态断言：card-sentinel.py 含 DEFAULT_AGENT_PREFIX = "cc-"（RED：
+#     Codex 车道退役守卫——默认前缀必须是且只是 cc-）
 #   S1 --dry-run 不写 state、不改卡状态
 #   S2 空 assignee 的 ready 卡不派（WOULD_DISPATCH 里不出现）
-#   S2b cx- 卡进入派单范围（多前缀过滤）
+#   S2b cx- 卡不进派单范围（Claude 单车道：默认前缀只有 cc-）
 #   S3 cc- 卡会派（假执行器被调用，fake-claude.calls 里有该 tid）
 #   S4 冷却生效（确定性预置）：新卡预置 cooldown[tid]=now+9999 → SKIP cooldown；
 #     另断言 SKIP <S3> claimed（claimed 卡必须打印——静默跳过是排错盲区）
@@ -37,6 +39,23 @@ mkdir -p "$TMP"
 PASS=0; FAIL=0
 ok()  { echo "  ✓ $1"; PASS=$((PASS+1)); }
 bad() { echo "  ✗ $1"; FAIL=$((FAIL+1)); }
+
+# ── S0：静态断言（RED，Codex 车道退役守卫）──
+# card-sentinel.py 必须含且仅含 DEFAULT_AGENT_PREFIX = "cc-" 这一默认前缀
+# 赋值（整词匹配，含引号与空格形态）；任何 cx- 默认前缀残留都判失败。
+echo "── S0 静态断言：DEFAULT_AGENT_PREFIX = \"cc-\" ──"
+SENTINEL_SRC="scripts/card-sentinel.py"
+# 两个独立计数：① 精确赋值 DEFAULT_AGENT_PREFIX = "cc-" 恰好 1 处（数行数，
+# 0 或 >1 都判失败）；② 任何 DEFAULT_AGENT_PREFIX 赋值的值里含 cx- 都判失败。
+# 旧写法用 "cc-[^"]*" 反向匹配禁多余前缀，但 [^"]* 可为空，把合法的精确
+# "cc-" 也一起禁了，S0 恒假——改为计数法。
+S0_EXACT=$(grep -Ec '^[[:space:]]*DEFAULT_AGENT_PREFIX[[:space:]]*=[[:space:]]*"cc-"[[:space:]]*$' "$SENTINEL_SRC")
+S0_CX=$(grep -Ec '^[[:space:]]*DEFAULT_AGENT_PREFIX[[:space:]]*=[[:space:]]*"[^"]*cx-' "$SENTINEL_SRC")
+if [[ "$S0_EXACT" -eq 1 && "$S0_CX" -eq 0 ]]; then
+  ok "S0 card-sentinel.py 含 DEFAULT_AGENT_PREFIX = \"cc-\"，无 cx- 残留"
+else
+  bad "S0 card-sentinel.py 缺 DEFAULT_AGENT_PREFIX = \"cc-\" 或残留 cx- 前缀（Codex 车道退役未完成）"
+fi
 
 find_py() {
   if command -v python &>/dev/null; then command -v python
@@ -164,20 +183,25 @@ else
 fi
 if echo "$OUT" | grep -q "^SKIP $S2 assignee-not-lane"; then ok "S2 记 SKIP assignee-not-lane"; else bad "S2 缺 assignee-not-lane：$OUT"; fi
 
-# ── S2b：cx- 卡也进派单范围（WF_AGENT_PREFIX 多前缀，v5.0-P11）──
-# 只验过滤判定（dry-run），真派走 codex 车道的路径由 test_dispatch_guards B11 覆盖。
-echo "── S2b cx- 卡进派单范围（多前缀）──"
+# ── S2b：cx- 卡不进派单范围（Claude 单车道，v5.0-P20：默认前缀只有 cc-）──
+# cx-* 已废止：哨兵一律 assignee-not-lane；直接派单被 dispatch-lane 在 claim 前
+# rc=2 拒绝（由 test_dispatch_guards B11 覆盖）。
+echo "── S2b cx- 卡不进派单范围（单车道）──"
 S2B=$(new_card "S2b cx 前端卡" "cx-lane")
 OUT=$(run_sentinel --dry-run --max-concurrent 5)
 if echo "$OUT" | grep -q "^WOULD_DISPATCH $S2B "; then
-  ok "S2b cx- 卡出现在 WOULD_DISPATCH（前缀 cc-,cx- 都生效）"
+  bad "S2b cx- 卡出现在 WOULD_DISPATCH（单车道下不应派）"
 else
-  bad "S2b cx- 卡未被纳入派单（前缀未生效）：$OUT"
+  ok "S2b cx- 卡不在 WOULD_DISPATCH"
 fi
-# 这张卡只为验证"过滤判定"存在，绝不能在后续真派轮次里被派给真 codex
-# （旧版不留神就会被 S3 那轮带出去，真调 codex exec）。立即收掉。
+if echo "$OUT" | grep -q "^SKIP $S2B assignee-not-lane"; then
+  ok "S2b 记 SKIP assignee-not-lane"
+else
+  bad "S2b 缺 assignee-not-lane：$OUT"
+fi
+# 保险：单车道下哨兵本就不会碰它，仍显式收掉，绝不让它进后续真派轮次。
 hermes kanban --board "$TEST_BOARD" complete "$S2B" \
-  --summary "S2b 仅验证 dry-run 过滤，收掉避免后续真派" >/dev/null 2>&1 || true
+  --summary "S2b 仅验证过滤判定，收掉" >/dev/null 2>&1 || true
 
 # ── S3：cc- 卡会派（假执行器被调用，calls 里有 tid）──
 echo "── S3 cc- 卡真派 ──"
