@@ -82,7 +82,7 @@ WHERE e.kind IN ('extends','implements');
 
 - **上游**：`project-workflow` S4 拆出任务卡后，编码代理动刀**之前**先跑本技能
 - **输出**：改动符号 + 入度清单 + 高危/中危/低危分级 → 附在任务卡里交给编码代理
-- **下游**：`kanban-executor` 派发编码代理，改完后做完成验证闭环
+- **下游**：`kanban-executor` 派发编码代理；改完后由独立 Hermes 审核子进程（`hm-verify`）做完成验证闭环
 - **配合要点**：入度 >100 的符号（ByteGroup 1156 / BipSsoConfig 386 等）改动前必须用户确认
 
 **调用时机**：任何「改高扇入文件 / 跨模块改动 / 删改公共方法签名」之前。

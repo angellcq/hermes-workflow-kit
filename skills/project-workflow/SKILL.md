@@ -88,6 +88,7 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 |------|------------|--------|
 | S4 拆卡派发 | `kanban-executor` | 建卡到看板、写 TASK.md、认领派发 |
 | 编码前 | `codegraph-review` | 评估改动符号的波及面，高危先确认 |
-| 编码后验收 | `kanban-executor` | 完成验证闭环（git diff + 编译 + 核对） |
+| 编码后验收（S6） | `hm-verify` | 独立 `hermes chat` 子进程执行 `hermes_roles.py review`（git diff + 编译 + 核对） |
+| 收尾归档（S7） | `hm-delivery` | 追踪矩阵、交付清单、归档全部卡片 |
 
-**推进纪律**：每阶段满足准出条件才进下一阶段；S4 拆出的卡交给 `kanban-executor`，S5 跟踪看板状态，S6 由 `kanban-executor` 验证产出。
+**推进纪律**：每阶段满足准出条件才进下一阶段；S4 拆出的卡交给 `kanban-executor` 建卡派发，S5 由 `hm-progress` 只读跟踪看板状态，S6 由 `hm-verify` 独立审核产出，S7 由 `hm-delivery` 归档。`kanban-executor` 不承担最终验收或收尾归档。

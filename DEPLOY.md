@@ -119,7 +119,7 @@ WF_HERMES_REVIEW_PROVIDER=
 - 非交互：打印 `MODEL_CONFIG_REQUIRED role=progress|review`，不阻塞静态资产部署，也绝不自动继承。
 - `--apply --with-cron` 且进度模型可用时，创建 `hermes-progress-<板>`（每 15 分钟，只读监控 + 报告/评论 prompt），显式模型传 `--model/--provider`。
 - 若部署后才选择进度模型，重新执行一次 `bootstrap-machine.sh --project <项目根> --board <板> --apply --with-cron` 以创建进度 cron。
-- 审核不常驻：由 Hermes 审核上下文执行 `python scripts/hermes_roles.py review --prompt-file <QA任务书> --workdir <项目根>`；模型未配置/停用会拒绝启动。
+- 审核不常驻：由 Hermes 审核上下文执行 `<项目根>/.hermes/scripts/hermes_roles.py review --prompt-file <QA任务书> --workdir <项目根>`；从套件源目录启动时须设 `WF_ENV_FILE=<项目根>/.hermes/config/wf.env`。模型未配置/停用会拒绝启动。
 - 不修改主会话或 Claude Code 模型配置；API Key 不进入 wf.env、任务卡或 Git。
 
 ## 四、接线入口：项目根 AGENTS.md 追加 §7

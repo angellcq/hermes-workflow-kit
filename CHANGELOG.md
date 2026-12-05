@@ -16,7 +16,8 @@
 - **部署**：`bootstrap-machine.sh` 新增四个模型参数、缺失配置的交互询问/非交互提示；`--with-cron` 时按进度模型状态创建独立进度 cron（每 15 分钟，monitor 指纹 + 只读/报告/评论 prompt）。新增 `scripts/progress-tracker.sh`。
 - **巡检**：`kanban-watchdog.py` 接受 `hm-*` 逻辑角色、拒绝 `cx-*` 漂移路由；仅输出信号，不再承担验收/归档。
 - **文档/模板**：制度层、任务卡/看板/进度/验收/收尾模板、project-workflow、kanban-executor、部署技能和 README/USAGE 同步新口径。
-- **测试**：派单守卫 57/57、哨兵 20/20、watchdog 7/7、角色模型契约 8/8、bootstrap 16/16。
+- **测试**：派单守卫 57/57、哨兵 20/20、watchdog 7/7、角色模型契约 9/9、bootstrap 24/24。
+- **独立审核返修**：清理 `project-workflow` / `kanban-executor` 中 S6/S7 仍归执行层的旧指令；明确进度 cron 只报告/评论；model/provider 半配置禁止创建 progress cron，交互收尾补 provider；审核执行器路径明确为项目 `.hermes/scripts/`，并补齐 Python Store 桩探测。
 
 **边界**：本次只改并推送套件源；不批量更新已部署项目、不修改真实 cron、不处理既有卡 `t_7022ac71`。历史 P11/P18/P19 的 Codex 记录保留在 CHANGELOG，供追溯，不代表当前流程。
 

@@ -572,7 +572,7 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
 
 - **旁路**：`codegraph-review` 在编码代理改码**之前**被调用评估波及面，评估报告作为任务卡附件
 
-- **兜底**：cron 任务 `kanban-board-watchdog` 每 15 分钟跑 `scripts/kanban-watchdog.py`（monitor 模式，指纹不变不唤醒 agent、零 token；变化才唤醒本技能规则处置：悬空卡补派 lane、超时卡回收/阻塞、done 卡验收闭环后归档、lane 断头判死因、孤儿锁 reclaim）。指纹信号：CLAIM_PENDING / IN_PROGRESS_TIMEOUT / DONE_UNVERIFIED / BLOCKED / BRIDGE_LANE_DEAD / BRIDGE_LANE_STALE / BRIDGE_LANE_DONE（处置见 §2）/ DIAG_ACTIVE。部署见 kit DEPLOY.md「三、部署步骤」第 4 步（看板巡检 watchdog）
+- **兜底**：cron 任务 `kanban-board-watchdog` 每 15 分钟跑 `scripts/kanban-watchdog.py`（monitor 模式，指纹不变不唤醒 agent、零 token；变化才唤醒本技能规则处置：悬空卡补派 lane、超时卡回收/阻塞、done 卡只标记待独立审核、lane 断头判死因、孤儿锁 reclaim）。**进度 cron 加载本技能时只允许报告/评论，不得执行 done 卡验收闭环、complete、archive、commit 或 push**；S6/S7 由 `hm-verify` / `hm-delivery` 独立执行。指纹信号：CLAIM_PENDING / IN_PROGRESS_TIMEOUT / DONE_UNVERIFIED / BLOCKED / BRIDGE_LANE_DEAD / BRIDGE_LANE_STALE / BRIDGE_LANE_DONE（处置见 §2）/ DIAG_ACTIVE。部署见 kit DEPLOY.md「三、部署步骤」第 4 步（看板巡检 watchdog）
 
 - **兜底运维**（两条，铁律 1 对 cron 同样成立）：
 

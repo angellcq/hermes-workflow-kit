@@ -213,6 +213,20 @@ class TestHermesRolesContract(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, "半配置必须非 0 退出")
         self.assertEqual(data["status"], "invalid")
 
+    # ── 契约④b：只配 model 不配 provider 同为半配置，判 invalid ─────────
+
+    def test_04b_model_without_provider_is_invalid(self):
+        # 对称回归（T-KIT-P20 dev3）：provider-only 已有契约④，这里钉死 model-only
+        # 方向——两车道都要判 invalid 且 rc≠0，防止「有 model 就当 explicit」回归。
+        fake = self._make_fake_hermes()
+        for role, mkey in (("progress", "WF_HERMES_PROGRESS_MODEL"),
+                           ("review", "WF_HERMES_REVIEW_MODEL")):
+            env = self._env(fake, **{mkey: MODEL})
+            r, data = self._resolve_json(env, role)
+            self.assertNotEqual(
+                r.returncode, 0, f"{role} model-only 半配置必须非 0 退出")
+            self.assertEqual(data["status"], "invalid")
+
     # ── 契约⑤：review 以 chat --oneshot --query-file/--in + 显式 --model/--provider
     #    调假 hermes，密钥绝不落 argv ─────────────────────────────────
 

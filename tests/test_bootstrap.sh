@@ -4,8 +4,11 @@
 #
 # ⚠ 绝对不许碰真实的 ~/.claude/agents、真实 $HERMES_HOME、真实 cron——
 #   HERMES_HOME/项目目录全用临时目录伪造；hermes 用 PATH 注入的 FAKE 假命令。
-# 10 条断言（T7 md5 反斜杠路径不误报；T8 技能备份落 skills/ 之外；
-#   T9/T10 双车道角色模型）：
+# 14 条场景（T7 md5 反斜杠路径不误报；T8 技能备份落 skills/ 之外；
+#   T9/T10 双车道角色模型；T11 cron 参数静态约束；
+#   T12 model-only 半配置不挂 progress cron（P20 dev3）；
+#   T13 progress-tracker python 探测：坏 python3 被真跑探测跳过（P20 dev3）；
+#   T13c py -3 兜底：python3/python 假败桩全跳过，py 必收 -3 -c 探测参数再接 watchdog）：
 #   T1 默认（无 --apply）跑完：项目目录零写入（find|sort 前后一致）+ 输出含 OK/WARN/FAIL 计数行
 #   T2 --apply：wf.env 生成，WF_BOARD=传入板名，三条路径均为 C:/ 形式（不含 /c/）
 #   T3 --apply 二次运行：wf.env 内容不变（幂等），且存在 .wf.env.bak.* 备份
@@ -258,6 +261,118 @@ if echo "$PROG_CREATE" | grep -qF '"$_PROGRESS_PROMPT"' \
   ok "progress cron create：提示词为 every 15m 后紧跟的引号位置参数，邻近 --name hermes-progress"
 else
   bad "progress cron create 形态不对：缺 every 15m 后的引号位置提示词或邻近 --name hermes-progress"
+fi
+
+echo "══ T12 model-only 半配置：不挂 progress cron + reason=provider_missing ══"
+# T-KIT-P20 dev3：WF_HERMES_PROGRESS_MODEL=普通模型名 但 PROVIDER 为空 = 半配置，
+# 绝不挂 progress cron（空 provider 挂出去必败），必须输出
+# MODEL_CONFIG_REQUIRED role=progress reason=provider_missing + 修法说明；
+# 且不熔断（rc=0，其余动作照常）。
+T12_PROJ="$TMP/proj-half"
+mkdir -p "$T12_PROJ/.hermes/config" "$T12_PROJ/.hermes/skills" "$T12_PROJ/.hermes/scripts" \
+         "$T12_PROJ/.hermes/Hermes模板库" "$T12_PROJ/.hermes/通用角色库"
+cp "$ROOT/Hermes_制度层.md" "$T12_PROJ/.hermes/Hermes制度层.md"
+printf 'WF_BOARD=%s\nWF_HERMES_PROGRESS_MODEL=model-half\n' "$BOARD" > "$T12_PROJ/.hermes/config/wf.env"
+: > "$FAKE_ARGS_LOG"
+T12_OUT=$("${COMMON_ENV[@]}" bash "$SCRIPT" --project "$T12_PROJ" --board "$BOARD" --apply --with-cron 2>&1)
+T12_RC=$?
+ARGS12=$(cat "$FAKE_ARGS_LOG" 2>/dev/null || true)
+if [[ "$T12_RC" -eq 0 ]] \
+   && echo "$T12_OUT" | grep -q 'MODEL_CONFIG_REQUIRED role=progress reason=provider_missing' \
+   && echo "$T12_OUT" | grep -q '修法：'; then
+  ok "rc=0，输出含 MODEL_CONFIG_REQUIRED role=progress reason=provider_missing + 修法"
+else
+  echo "$T12_OUT" | tail -5
+  bad "半配置未报 MODEL_CONFIG_REQUIRED role=progress reason=provider_missing（rc=$T12_RC）"
+fi
+if ! echo "$ARGS12" | grep -q 'model-half' && ! echo "$ARGS12" | grep -q 'every 15m'; then
+  ok "model-only 半配置零 progress cron 调用（FAKE hermes 无 every 15m / model-half）"
+else
+  echo "--- FAKE hermes 收到的参数 ---"; echo "$ARGS12" | head -20
+  bad "半配置仍挂了 progress cron（rc=$T12_RC）"
+fi
+
+echo "══ T12b inherit-main 仍挂 progress cron（守卫不误伤合法配置）══"
+T12B_PROJ="$TMP/proj-inherit"
+mkdir -p "$T12B_PROJ/.hermes/config" "$T12B_PROJ/.hermes/skills" "$T12B_PROJ/.hermes/scripts" \
+         "$T12B_PROJ/.hermes/Hermes模板库" "$T12B_PROJ/.hermes/通用角色库"
+cp "$ROOT/Hermes_制度层.md" "$T12B_PROJ/.hermes/Hermes制度层.md"
+printf 'WF_BOARD=%s\nWF_HERMES_PROGRESS_MODEL=inherit-main\n' "$BOARD" > "$T12B_PROJ/.hermes/config/wf.env"
+: > "$FAKE_ARGS_LOG"
+T12B_OUT=$("${COMMON_ENV[@]}" bash "$SCRIPT" --project "$T12B_PROJ" --board "$BOARD" --apply --with-cron 2>&1)
+T12B_RC=$?
+ARGS12B=$(cat "$FAKE_ARGS_LOG" 2>/dev/null || true)
+T12B_LINE="$(echo "$ARGS12B" | grep -F 'every 15m' | head -1)"
+if [[ -n "$T12B_LINE" ]] && [[ "$T12B_LINE" != *'--model'* ]] \
+   && echo "$T12B_LINE" | grep -qF "hermes-progress-$BOARD"; then
+  ok "inherit-main 仍挂 progress cron（every 15m + hermes-progress-$BOARD，无 --model）"
+else
+  echo "--- FAKE hermes 收到的参数 ---"; echo "$ARGS12B" | head -20
+  bad "inherit-main 未挂 progress cron 或带了模型参数（rc=$T12B_RC）"
+fi
+
+echo "══ T13 progress-tracker python 探测：坏 python3 跳过 / 全败 rc=3 ══"
+# T-KIT-P20 dev3：python3 在 Windows 可能是 Store 存根（PATH 命中但执行必败）。
+# tracker 必须逐候选真跑 `-c 'import sys'`：坏 python3 被跳过落到下一个候选；
+# 全部候选（python3/python/py -3）失败才 rc=3。假 python 隔离验证，不碰真实解释器。
+T13_DIR="$TMPD/pyprobe"; mkdir -p "$T13_DIR"
+cp "$ROOT/scripts/progress-tracker.sh" "$T13_DIR/progress-tracker.sh"
+T13_BIN="$TMPD/pybin-ok"; mkdir -p "$T13_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T13_BIN/python3"          # 坏 python3（模拟 Store 桩）
+cat > "$T13_BIN/python" <<PYF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T13_BIN/py-args.log"
+exit 0
+PYF
+chmod +x "$T13_BIN/python3" "$T13_BIN/python"
+T13_OUT=$(env "PATH=$T13_BIN:$PATH" WF_BOARD="$BOARD" bash "$T13_DIR/progress-tracker.sh" 2>&1)
+T13_RC=$?
+if [[ "$T13_RC" -eq 0 ]] \
+   && grep -qF "kanban-watchdog.py --board $BOARD" "$T13_BIN/py-args.log" 2>/dev/null; then
+  ok "坏 python3 被真跑探测跳过，落到 python 并 exec watchdog（rc=0）"
+else
+  echo "$T13_OUT" | tail -3
+  bad "python 探测不对（rc=$T13_RC）：$(head -3 "$T13_BIN/py-args.log" 2>/dev/null)"
+fi
+
+T13B_BIN="$TMPD/pybin-bad"; mkdir -p "$T13B_BIN"
+for _f in python3 python py; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$T13B_BIN/$_f"
+  chmod +x "$T13B_BIN/$_f"
+done
+T13B_OUT=$(env "PATH=$T13B_BIN:$PATH" WF_BOARD="$BOARD" bash "$T13_DIR/progress-tracker.sh" 2>&1)
+T13B_RC=$?
+if [[ "$T13B_RC" -eq 3 ]] && echo "$T13B_OUT" | grep -q 'no working Python'; then
+  ok "全部候选失败：rc=3 + no working Python（含 py -3）提示"
+else
+  bad "全败分支不对（rc=$T13B_RC）：$(echo "$T13B_OUT" | tail -2)"
+fi
+
+echo "══ T13c py -3 兜底：探测参数必须经数组展开为独立 argv ══"
+# 回归：旧实现把候选整串加引号执行（"${_cand}" -c …），"py -3" 成了名为
+# "py -3" 的单个命令必然失败——py -3 兜底从未真正通过过。数组化后 "py -3"
+# 拆成 argv (py -3)：command -v py 验可执行 → py 收到 -3 与 -c 两个独立参数。
+# 这里 python3/python 都是假败桩，逼 tracker 落到 py -3 候选。
+T13C_BIN="$TMPD/pybin-py3"; mkdir -p "$T13C_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T13C_BIN/python3"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T13C_BIN/python"
+cat > "$T13C_BIN/py" <<PYF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T13C_BIN/py-args.log"
+exit 0
+PYF
+chmod +x "$T13C_BIN/python3" "$T13C_BIN/python" "$T13C_BIN/py"
+T13C_OUT=$(env "PATH=$T13C_BIN:$PATH" WF_BOARD="$BOARD" bash "$T13_DIR/progress-tracker.sh" 2>&1)
+T13C_RC=$?
+# py -3 探测形态：候选循环先真跑 -c 'import sys'，随后 exec watchdog；
+# 参数日志依次出现 -c 探测行与 watchdog 行，且 -3 在 -c 之前（独立 argv）
+if [[ "$T13C_RC" -eq 0 ]] \
+   && grep -qxF -- '-3 -c import sys' "$T13C_BIN/py-args.log" 2>/dev/null \
+   && grep -qF "kanban-watchdog.py --board $BOARD" "$T13C_BIN/py-args.log" 2>/dev/null; then
+  ok "py -3 兜底：py 收到独立 argv（-3 -c import sys）后 exec watchdog（rc=0）"
+else
+  echo "$T13C_OUT" | tail -3
+  bad "py -3 兜底不对（rc=$T13C_RC）：$(head -3 "$T13C_BIN/py-args.log" 2>/dev/null)"
 fi
 
 echo ""

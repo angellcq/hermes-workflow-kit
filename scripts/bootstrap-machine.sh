@@ -480,14 +480,20 @@ WRAP
     fi
 
     # 动作 5b：progress 包装壳 + cron（--with-cron 才做；模型显式选择 gate）
-    # WF_HERMES_PROGRESS_MODEL 三态：explicit 模型名 → 带 --model/--provider 挂 cron；
-    # inherit-main → 挂 cron 但不传 --model/--provider（继承主模型）；disabled/空 → 跳过。
+    # WF_HERMES_PROGRESS_MODEL 四态：
+    #   explicit（模型名+provider 成对）→ 带 --model/--provider 挂 cron；
+    #   inherit-main → 挂 cron 但不传 --model/--provider（继承主模型）；
+    #   半配置（模型名非空但 provider 空）→ 绝不挂 cron 也不落任何 progress 产物
+    #     （空 provider 挂出去必败）：报 MODEL_CONFIG_REQUIRED reason=provider_missing；
+    #   disabled/空 → 跳过（行为不变）。
     _wfe="$PROJ/.hermes/config/wf.env"
     _pmodel=""; _pprovider=""
     if [[ -f "$_wfe" ]]; then
       _pmodel="$(grep -E '^WF_HERMES_PROGRESS_MODEL=' "$_wfe" | head -1 | cut -d= -f2- | tr -d '"' | tr -d ' ' | tr -d '\r')"
       _pprovider="$(grep -E '^WF_HERMES_PROGRESS_PROVIDER=' "$_wfe" | head -1 | cut -d= -f2- | tr -d '"' | tr -d ' ' | tr -d '\r')"
     fi
+    _model_args=()
+    _do_progress=false
     case "$_pmodel" in
       "")
         echo "[apply] progress cron 跳过：$_wfe 的 WF_HERMES_PROGRESS_MODEL 为空 —— 显式写入 inherit-main / disabled / 模型名 后重跑 bootstrap"
@@ -495,35 +501,50 @@ WRAP
       disabled)
         echo "[apply] progress cron 跳过：WF_HERMES_PROGRESS_MODEL=disabled"
         ;;
+      inherit-main)
+        echo "[apply] progress cron：模型 inherit-main（不传 --model/--provider，继承主模型）"
+        _do_progress=true
+        ;;
       *)
-        [[ "$_pmodel" == "inherit-main" ]] \
-          && echo "[apply] progress cron：模型 inherit-main（不传 --model/--provider，继承主模型）" \
-          || echo "[apply] progress cron：模型 $_pmodel（provider ${_pprovider:-<空>}）"
-        # 拷 progress-tracker.sh → 项目 .hermes/scripts/（源与目标不一致才拷；真机部署项目已有副本
-        # 则 cmp 一致跳过；测试假项目没有，必须先从仓库拷齐包装壳才能 exec）
-        SRC_TRACKER="$ROOT/scripts/progress-tracker.sh"
-        DST_TRACKER="$PROJ/.hermes/scripts/progress-tracker.sh"
-        if [[ -f "$SRC_TRACKER" ]]; then
-          mkdir -p "${DST_TRACKER%/*}"
-          if [[ -f "$DST_TRACKER" ]] && cmp -s "$SRC_TRACKER" "$DST_TRACKER" 2>/dev/null; then
-            echo "[apply] progress-tracker 已是最新，跳过"
-          else
-            [[ -f "$DST_TRACKER" ]] && cp "$DST_TRACKER" "$DST_TRACKER.bak.$TS"
-            cp "$SRC_TRACKER" "$DST_TRACKER"
-            echo "[apply] progress-tracker 已拷：$DST_TRACKER"
-          fi
+        if [[ -z "$_pprovider" ]]; then
+          # 半配置：模型名非空但 provider 空 → 不挂 cron、不落任何 progress 产物。
+          # 注意不能用 break/continue 跳外层项目循环——只跳过本项目的 progress 侧。
+          echo "[apply] progress cron 跳过：MODEL_CONFIG_REQUIRED role=progress reason=provider_missing"
+          echo "  $_wfe 已有 WF_HERMES_PROGRESS_MODEL=$_pmodel 但 WF_HERMES_PROGRESS_PROVIDER 为空（半配置）。"
+          echo "  修法：编辑 $_wfe 补 WF_HERMES_PROGRESS_PROVIDER=<供应方名>（或把 MODEL 改成 inherit-main / disabled），补全后重跑 bootstrap。"
         else
-          echo "✗ 仓库缺 $SRC_TRACKER —— 修法：确认仓库完整（git pull）"
+          echo "[apply] progress cron：模型 $_pmodel（provider $_pprovider）"
+          _model_args=(--model "$_pmodel" --provider "$_pprovider")
+          _do_progress=true
         fi
-        # 包装壳：设 WF_BOARD / WF_STATE_FILE（项目心跳文件）后 exec 项目侧 tracker。
-        # cron 侧 --workdir 已指项目根；包装壳自身不 cd，路径全部按生成时项目路径写死。
-        PWRAPPER="$HH/scripts/progress-$BOARD.sh"
-        if [[ -f "$PWRAPPER" ]]; then
-          cp "$PWRAPPER" "$PWRAPPER.bak.$TS"
-          echo "[apply] 旧 progress 包装壳已备份：progress-$BOARD.sh.bak.$TS"
+        ;;
+    esac
+    if $_do_progress; then
+      # 拷 progress-tracker.sh → 项目 .hermes/scripts/（源与目标不一致才拷；真机部署项目已有副本
+      # 则 cmp 一致跳过；测试假项目没有，必须先从仓库拷齐包装壳才能 exec）
+      SRC_TRACKER="$ROOT/scripts/progress-tracker.sh"
+      DST_TRACKER="$PROJ/.hermes/scripts/progress-tracker.sh"
+      if [[ -f "$SRC_TRACKER" ]]; then
+        mkdir -p "${DST_TRACKER%/*}"
+        if [[ -f "$DST_TRACKER" ]] && cmp -s "$SRC_TRACKER" "$DST_TRACKER" 2>/dev/null; then
+          echo "[apply] progress-tracker 已是最新，跳过"
+        else
+          [[ -f "$DST_TRACKER" ]] && cp "$DST_TRACKER" "$DST_TRACKER.bak.$TS"
+          cp "$SRC_TRACKER" "$DST_TRACKER"
+          echo "[apply] progress-tracker 已拷：$DST_TRACKER"
         fi
-        mkdir -p "$HH/scripts"
-        cat > "$PWRAPPER" <<PWRAP
+      else
+        echo "✗ 仓库缺 $SRC_TRACKER —— 修法：确认仓库完整（git pull）"
+      fi
+      # 包装壳：设 WF_BOARD / WF_STATE_FILE（项目心跳文件）后 exec 项目侧 tracker。
+      # cron 侧 --workdir 已指项目根；包装壳自身不 cd，路径全部按生成时项目路径写死。
+      PWRAPPER="$HH/scripts/progress-$BOARD.sh"
+      if [[ -f "$PWRAPPER" ]]; then
+        cp "$PWRAPPER" "$PWRAPPER.bak.$TS"
+        echo "[apply] 旧 progress 包装壳已备份：progress-$BOARD.sh.bak.$TS"
+      fi
+      mkdir -p "$HH/scripts"
+      cat > "$PWRAPPER" <<PWRAP
 #!/usr/bin/env bash
 # progress cron 包装壳（由 bootstrap-machine.sh 生成于 $TS）——别手工编辑，重跑 bootstrap 会重新生成
 PROJ_HERMES="$(to_native "$PROJ")/.hermes"
@@ -534,30 +555,27 @@ if [ ! -f "\$PROJ_HERMES/scripts/progress-tracker.sh" ]; then
 fi
 exec "\$PROJ_HERMES/scripts/progress-tracker.sh" "\$@"
 PWRAP
-        echo "[apply] progress 包装壳已生成：$PWRAPPER"
-        _cron="$("$HERMES_EXE" cron list 2>/dev/null || true)"
-        if echo "$_cron" | grep -Eq "(^|[^a-zA-Z0-9_-])hermes-progress-$BOARD([^a-zA-Z0-9_-]|$)"; then
-          echo "[apply] cron hermes-progress-$BOARD 已挂，跳过"
-        else
-          # 显式模型才带 --model/--provider；inherit-main 不传（继承主模型）
-          _model_args=()
-          [[ "$_pmodel" != "inherit-main" ]] && _model_args=(--model "$_pmodel" --provider "$_pprovider")
-          _PROGRESS_PROMPT="只读进度监控：只允许读取看板与卡状态、汇报进度、在卡上评论（read/report/comment）；禁止 complete/archive/commit/push 及任何改卡、改仓、推远端操作"
-          echo "[apply] 挂 progress cron：hermes cron create \"every 15m\" \"$_PROGRESS_PROMPT\" --name hermes-progress-$BOARD --monitor-script progress-$BOARD.sh --workdir $PROJ_N --skill kanban-executor --deliver local ${_model_args[*]:-（继承主模型）}"
-          # hermes cron create 不支持 --prompt：提示词走第二个位置参数（schedule 后紧跟）
-          if ! "$HERMES_EXE" cron create "every 15m" \
-              "$_PROGRESS_PROMPT" \
-              --name "hermes-progress-$BOARD" \
-              --monitor-script "progress-$BOARD.sh" \
-              --workdir "$PROJ_N" \
-              --skill kanban-executor \
-              --deliver local \
-              ${_model_args[@]+"${_model_args[@]}"}; then
-            echo "✗ 挂 progress cron 失败 —— 修法：手动跑上一行 [apply] 里的 hermes cron create 命令"
-          fi
+      echo "[apply] progress 包装壳已生成：$PWRAPPER"
+      _cron="$("$HERMES_EXE" cron list 2>/dev/null || true)"
+      if echo "$_cron" | grep -Eq "(^|[^a-zA-Z0-9_-])hermes-progress-$BOARD([^a-zA-Z0-9_-]|$)"; then
+        echo "[apply] cron hermes-progress-$BOARD 已挂，跳过"
+      else
+        # 显式模型才带 --model/--provider；inherit-main 时 _model_args 为空（继承主模型）
+        _PROGRESS_PROMPT="只读进度监控：只允许读取看板与卡状态、汇报进度、在卡上评论（read/report/comment）；禁止 complete/archive/commit/push 及任何改卡、改仓、推远端操作"
+        echo "[apply] 挂 progress cron：hermes cron create \"every 15m\" \"$_PROGRESS_PROMPT\" --name hermes-progress-$BOARD --monitor-script progress-$BOARD.sh --workdir $PROJ_N --skill kanban-executor --deliver local ${_model_args[*]:-（继承主模型）}"
+        # hermes cron create 不支持 --prompt：提示词走第二个位置参数（schedule 后紧跟）
+        if ! "$HERMES_EXE" cron create "every 15m" \
+            "$_PROGRESS_PROMPT" \
+            --name "hermes-progress-$BOARD" \
+            --monitor-script "progress-$BOARD.sh" \
+            --workdir "$PROJ_N" \
+            --skill kanban-executor \
+            --deliver local \
+            ${_model_args[@]+"${_model_args[@]}"}; then
+          echo "✗ 挂 progress cron 失败 —— 修法：手动跑上一行 [apply] 里的 hermes cron create 命令"
         fi
-        ;;
-    esac
+      fi
+    fi
   fi
 done
 
@@ -570,16 +588,47 @@ echo "  2. 写项目 AGENTS.md §7 工作流入口（DEPLOY.md「接线入口」
 echo "  3. 重启 Hermes（桌面端/网关/CLI），让 cron 生效"
 
 # ── 收尾检查：每个项目 wf.env 的角色模型键（缺/空 → 必须显式选择，绝不自动继承）──
-# WF_HERMES_PROGRESS_MODEL / WF_HERMES_REVIEW_MODEL 缺失或为空时：
-#   非交互（stdin 非 TTY）：打印 MODEL_CONFIG_REQUIRED role=<progress|review>（可选
-#             inherit-main / disabled），不写任何值——绝不自动继承，留给人工显式补。
-#   交互 TTY：逐个询问 inherit-main / disabled / custom（模型名+提供方），把显式选择追加进 wf.env。
+# WF_HERMES_PROGRESS_MODEL / WF_HERMES_REVIEW_MODEL 按值四态处理：
+#   inherit-main / disabled → 直接跳过 provider 检查（特殊值无需 provider）。
+#   普通模型名（非特殊值）：
+#     provider 已配 → 完成，不动。
+#     provider 缺/空 → 半配置，不能当作已完成：
+#       非交互：打印 MODEL_CONFIG_REQUIRED role=<role> reason=provider_missing，不写值。
+#       交互 TTY：询问补 provider，输入后原地写入 WF_HERMES_*_PROVIDER（绝不产生重复键）。
+#   缺失或为空：
+#     非交互：打印 MODEL_CONFIG_REQUIRED role=<role>（可选 inherit-main / disabled），
+#             不写任何值——绝不自动继承，留给人工显式补。
+#     交互 TTY：逐个询问 inherit-main / disabled / custom（模型名+提供方），把显式选择追加进 wf.env。
 ensure_role_model_keys() {
   local _wfe="$1" _role _key _cur _ans _m _p _added=""
   for _role in progress review; do
     [[ "$_role" == progress ]] && _key="WF_HERMES_PROGRESS_MODEL" || _key="WF_HERMES_REVIEW_MODEL"
     _cur="$(grep -E "^${_key}=" "$_wfe" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d ' ' | tr -d '\r')"
-    [[ -n "$_cur" ]] && continue            # 已有非空值 → 不动
+    if [[ -n "$_cur" && "$_cur" != "inherit-main" && "$_cur" != "disabled" ]]; then
+      # 普通模型名 → 查 provider：为空即半配置，不能当作已完成
+      _p="$(grep -E "^${_key%_MODEL}_PROVIDER=" "$_wfe" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d ' ' | tr -d '\r')"
+      [[ -n "$_p" ]] && continue            # model+provider 成对 → 完成
+      if [[ ! -t 0 ]]; then
+        echo "MODEL_CONFIG_REQUIRED role=$_role reason=provider_missing —— $_wfe 已有 $_key=$_cur 但 ${_key%_MODEL}_PROVIDER 缺失/为空；修法：编辑 $_wfe 补 ${_key%_MODEL}_PROVIDER=<供应方名>（或把 MODEL 改成 inherit-main / disabled）"
+        continue
+      fi
+      while true; do
+        read -r -p "MODEL_CONFIG_REQUIRED role=$_role reason=provider_missing（$_key=$_cur 已配，${_key%_MODEL}_PROVIDER 缺/空）：输入提供方名补全：" _p \
+          || { echo "  EOF/中断：未写入 ${_key%_MODEL}_PROVIDER —— 请人工显式补写"; _p=""; break; }
+        [[ -n "$_p" ]] && break
+        echo "  提供方不能为空，请重输"
+      done
+      if [[ -n "$_p" ]]; then
+        if grep -qE "^${_key%_MODEL}_PROVIDER=" "$_wfe"; then
+          sed -i "s|^${_key%_MODEL}_PROVIDER=.*|${_key%_MODEL}_PROVIDER=${_p//&/\\&}|" "$_wfe"   # 键已存在（含空占位行）→ 原地替换，绝不产生重复键
+        else
+          printf '%s=%s\n' "${_key%_MODEL}_PROVIDER" "$_p" >> "$_wfe"                            # 键缺失 → 追加
+        fi
+        echo "[apply] wf.env 已补：${_key%_MODEL}_PROVIDER=$_p"
+      fi
+      continue
+    fi
+    [[ -n "$_cur" ]] && continue            # inherit-main/disabled → 跳过 provider 检查
     if [[ ! -t 0 ]]; then
       echo "MODEL_CONFIG_REQUIRED role=$_role —— $_wfe 的 $_key 缺失/为空；可选：inherit-main 或 disabled（本脚本绝不自动继承，请人工显式写入）"
       continue

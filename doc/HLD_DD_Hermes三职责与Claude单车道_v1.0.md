@@ -18,13 +18,11 @@
 ### M3 模型配置与执行器
 新增 `scripts/hermes_roles.py`，纯标准库，提供：
 - `resolve --role progress|review`：从环境变量/wf.env 解析配置。
-- `command --role progress|review`：输出供 shell 安全读取的模型参数；不输出凭据。
-- `summary`：输出两角色配置来源与状态。
 - `review --prompt-file <path> --workdir <dir>`：启动独立 `hermes chat` 子进程。
 
-每个角色支持两种显式形态：
-1. 独立配置：`<ROLE>_PROVIDER` + `<ROLE>_MODEL`，同时传递；缺 model 视为未配置，不能只有 provider 就猜测。
-2. 继承配置：`<ROLE>_MODEL=inherit-main`；不传 `--model/--provider`，由 Hermes 当前主会话配置解析。`<ROLE>_PROVIDER` 必须为空。
+每个角色支持四种形态：
+1. 独立配置：`<ROLE>_PROVIDER` + `<ROLE>_MODEL`，同时传递；缺任一项均视为半配置 `invalid`，不能猜测或自动补齐。
+2. 继承配置：`<ROLE>_MODEL=inherit-main`；不传 `--model/--provider`，由 Hermes 当前主会话配置解析。`<ROLE>_PROVIDER` 无意义并被忽略（建议留空）。
 3. 停用：`<ROLE>_MODEL=disabled`；返回明确不可用状态，不启动 Agent。
 4. 未配置：空值；返回 `unconfigured`，由部署器提示选择，绝不自动当 inherit-main。
 
