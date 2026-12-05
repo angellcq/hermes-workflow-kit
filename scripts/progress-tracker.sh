@@ -6,6 +6,11 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# Windows 路径铁律（同 bootstrap-machine.sh 的 to_native）：凡拼给原生程序（python.exe）
+# 的路径一律 C:/x/y 盘符正斜杠形式，禁止 /c/x/y——Git Bash 下 SCRIPT_DIR 是 MSYS 形式
+# （/d/...），原生 python.exe 不认，exec 时直接 Errno 2。
+to_native() { if command -v cygpath &>/dev/null; then cygpath -m "$1" 2>/dev/null || echo "$1"; else echo "$1"; fi; }
+
 BOARD="${WF_BOARD:-${1:-}}"
 if [[ -z "${BOARD}" ]]; then
   echo "progress-tracker: no board given — set WF_BOARD env or pass board as first arg" >&2
@@ -32,4 +37,6 @@ if [[ ${#PY[@]} -eq 0 ]]; then
   exit 3
 fi
 
-exec "${PY[@]}" "${SCRIPT_DIR}/kanban-watchdog.py" --board "${BOARD}"
+# watchdog 路径必须先归一成原生盘符正斜杠形式再传给 PY（MSYS /d/... 原生 python 不认）
+WATCHDOG="$(to_native "${SCRIPT_DIR}/kanban-watchdog.py")"
+exec "${PY[@]}" "$WATCHDOG" --board "${BOARD}"

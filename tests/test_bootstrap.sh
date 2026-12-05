@@ -8,7 +8,8 @@
 #   T9/T10 双车道角色模型；T11 cron 参数静态约束；
 #   T12 model-only 半配置不挂 progress cron（P20 dev3）；
 #   T13 progress-tracker python 探测：坏 python3 被真跑探测跳过（P20 dev3）；
-#   T13c py -3 兜底：python3/python 假败桩全跳过，py 必收 -3 -c 探测参数再接 watchdog）：
+#   T13c py -3 兜底：python3/python 假败桩全跳过，py 必收 -3 -c 探测参数再接 watchdog）；
+#   T13d watchdog 路径原生归一：传给 python 的 watchdog 路径 = cygpath -m 归一结果且不以 /<单字母>/ 开头（P20）：
 #   T1 默认（无 --apply）跑完：项目目录零写入（find|sort 前后一致）+ 输出含 OK/WARN/FAIL 计数行
 #   T2 --apply：wf.env 生成，WF_BOARD=传入板名，三条路径均为 C:/ 形式（不含 /c/）
 #   T3 --apply 二次运行：wf.env 内容不变（幂等），且存在 .wf.env.bak.* 备份
@@ -373,6 +374,33 @@ if [[ "$T13C_RC" -eq 0 ]] \
 else
   echo "$T13C_OUT" | tail -3
   bad "py -3 兜底不对（rc=$T13C_RC）：$(head -3 "$T13C_BIN/py-args.log" 2>/dev/null)"
+fi
+
+echo "══ T13d watchdog 路径原生归一：MSYS /x/ 形式必须转盘符形式 ══"
+# T-KIT-P20：Windows Git Bash 下 SCRIPT_DIR 是 MSYS 形式（/d/...），原生 python.exe
+# 不认这种路径（Errno 2）。tracker 必须把 kanban-watchdog.py 路径过 to_native
+# （cygpath -m）归一成 D:/... 再传给 python。python3 假败桩逼 tracker 落到 python
+# （日志桩），断言收到的 watchdog 首参：cygpath 可用时等于 cygpath -m 归一结果，
+# 且不以 /<单字母>/ 开头。
+T13D_BIN="$TMPD/pybin-native"; mkdir -p "$T13D_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T13D_BIN/python3"
+cat > "$T13D_BIN/python" <<PYF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T13D_BIN/py-args.log"
+exit 0
+PYF
+chmod +x "$T13D_BIN/python3" "$T13D_BIN/python"
+T13D_OUT=$(env "PATH=$T13D_BIN:$PATH" WF_BOARD="$BOARD" bash "$T13_DIR/progress-tracker.sh" 2>&1)
+T13D_RC=$?
+T13D_ARG="$(grep -F 'kanban-watchdog.py' "$T13D_BIN/py-args.log" 2>/dev/null | head -1 || true)"
+T13D_WD="${T13D_ARG%% --board*}"
+T13D_EXPECT="$(cygpath -m "$T13_DIR/kanban-watchdog.py" 2>/dev/null || echo "$T13_DIR/kanban-watchdog.py")"
+if [[ "$T13D_RC" -eq 0 ]] && [[ -n "$T13D_WD" ]] && [[ "$T13D_WD" == "$T13D_EXPECT" ]] \
+   && { ! command -v cygpath &>/dev/null || [[ "$T13D_WD" != /?/* ]]; }; then
+  ok "watchdog 路径已原生归一：$T13D_WD（= cygpath -m 结果，非 /<单字母>/ 形式）"
+else
+  echo "$T13D_OUT" | tail -3
+  bad "watchdog 路径未归一（rc=$T13D_RC）：收到 [$T13D_WD]，期望 [$T13D_EXPECT]"
 fi
 
 echo ""
