@@ -460,12 +460,37 @@ for PROJ in "${PROJECTS[@]}"; do
 # 哨兵 cron 包装壳（由 bootstrap-machine.sh 生成于 $TS）——别手工编辑，重跑 bootstrap 会重新生成
 PROJ_HERMES="$(to_native "$PROJ")/.hermes"
 HERMES_HOME="\${HERMES_HOME:-$(to_native "$HH")}"
-PY="$PY_EXE"
 cd "\$PROJ_HERMES" || { echo "哨兵跳过：\$PROJ_HERMES 不存在"; exit 0; }
-\$PY scripts/sentinel_tick.py "\$@"
+# 运行时探测 python ≥3.10（生成时不钉死解释器路径，换机/换 venv 不必重跑 bootstrap）。
+# 探针真跑 -c 逐个验证：Store 存根/坏解释器/版本不足执行必败 → 自动落下一候选；
+# 探针 stdin/out/err 全关，防 cron 无句柄启动报 WinError 6。
+_probe_py() { "\$@" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' </dev/null >/dev/null 2>&1; }
+_cands=(
+  "\$HERMES_HOME/hermes-agent/venv/Scripts/python.exe"
+  "\$HERMES_HOME/hermes-agent/venv/bin/python"
+  python
+  python3
+)
+PY=()
+for _c in "\${_cands[@]}"; do
+  if _probe_py "\$_c"; then PY=("\$_c"); break; fi
+done
+if [[ \${#PY[@]} -eq 0 ]] && _probe_py py -3; then PY=(py -3); fi  # py 启动器：-3 必须独立 argv
+if [[ \${#PY[@]} -eq 0 ]]; then
+  for _g in "\$HERMES_HOME"/installs/*/environments/*/venv/Scripts/python.exe; do
+    if [[ -f "\$_g" ]] && _probe_py "\$_g"; then PY=("\$_g"); break; fi
+  done
+fi
+if [[ \${#PY[@]} -eq 0 ]]; then
+  echo "✗ 哨兵找不到 python ≥3.10 —— 修法：装 Python ≥3.10 并进 PATH，或确认 \$HERMES_HOME/hermes-agent/venv 存在" >&2
+  exit 127
+fi
+"\${PY[@]}" scripts/sentinel_tick.py "\$@"
 rc=\$?
-# 全局心跳：全局 watchdog 只看 \$HERMES_HOME/logs/sentinel_state.json 的 mtime
-if [ "\$rc" -eq 0 ]; then mkdir -p "\$HERMES_HOME/logs"; touch "\$HERMES_HOME/logs/sentinel_state.json"; fi
+# 全局心跳：全局 watchdog 只看 \$HERMES_HOME/logs/sentinel_state.json 的 mtime；--dry-run 干跑不算活，不写
+_dry=false
+for _a in "\$@"; do [[ "\$_a" == "--dry-run" ]] && _dry=true; done
+if [[ "\$rc" -eq 0 && "\$_dry" == false ]]; then mkdir -p "\$HERMES_HOME/logs"; touch "\$HERMES_HOME/logs/sentinel_state.json"; fi
 exit "\$rc"
 WRAP
     echo "[apply] 包装壳已生成：$WRAPPER"

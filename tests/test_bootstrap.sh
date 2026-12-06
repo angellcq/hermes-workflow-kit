@@ -16,6 +16,11 @@
 #   T4 --apply 时 wf.env 已有 WF_MAX_CONCURRENT=9：二次运行后仍是 9（不覆盖用户值）
 #   T5 --board 与已有 wf.env 的 WF_BOARD 不一致：输出含 MISMATCH/板名不匹配 且返回非 0
 #   T6 --with-cron 被 FAKE hermes 接住：断言参数含 every 5m / --no-agent / --script sentinel-<board>.sh
+#   T6a~T6i 哨兵壳运行时探测行为（跑 T6 刚生成的 $FAKE_HH/scripts/sentinel-$BOARD.sh，赶在 T10 重生成壳之前；
+#     假解释器桩 + 受限 PATH，绝不碰真 Python/live 路径）：T6a 静态守卫（零生成期钉死 + 探测要素齐备）；
+#     T6b 稳定 venv 优先；T6c PATH 全败落 py -3（独立 argv）；T6d installs stale 跳过 + 运行时 glob 兜底；
+#     T6e 全败 rc=127 零 tick 零心跳；T6f tick rc7 透传零心跳；T6g --dry-run rc=0 零心跳；
+#     T6h 正常成功 touch 心跳；T6i cwd=<project>/.hermes + 透传 argv
 #   T9 无角色模型的非交互 --apply：rc=0，progress/review 双双报 MODEL_CONFIG_REQUIRED，
 #      且绝不自动继承（wf.env 不出现任何非空 WF_HERMES_*_MODEL/PROVIDER 值）
 #   T10 --apply --with-cron 带角色模型（隔离 HOME）：wf.env 落三键
@@ -163,6 +168,175 @@ if [[ -f "$FAKE_HH/scripts/sentinel-$BOARD.sh" ]]; then
   ok "包装壳已生成：\$HERMES_HOME/scripts/sentinel-$BOARD.sh"
 else
   bad "包装壳未生成在 \$HERMES_HOME/scripts/ 下"
+fi
+
+# ══ T6a~T6i：哨兵壳行为（T6 刚生成的 FAKE_HH 壳；绝不碰 live sentinel 路径）══
+# 根因回归：壳曾把 PY 生成期钉死到 installs 一次性环境 → 环境删除后 cron 全 127。
+# 隔离铁律：假解释器全是 #!/bin/bash 绝对 shebang 假桩；PATH 只含本节 fakebin + utils
+# （mkdir/touch 是微桩脚本、绝对路径 exec 原 coreutils——Git Bash 下无后缀 PE 拷贝不可靠，
+#   真实解释器一概够不着）；HERMES_HOME 每场景独立假根，心跳互不污染。
+# 壳的拉起必须用绝对解释器 "${BASH:-/bin/bash}"：env PATH=受限后再查 bash 只会 rc127
+# （受限 PATH 里没有 bash），受限 PATH 只留给壳内部的候选探测。
+SENT_WRAPPER="$FAKE_HH/scripts/sentinel-$BOARD.sh"
+SENT_ROOT="$TMPD/sent"; SENT_N="$TMP/sent"   # MSYS 形式给 PATH 条目；原生形式给 HERMES_HOME
+mkdir -p "$SENT_ROOT" "$SENT_N"
+SENT_UTILS="$SENT_ROOT/utils"; mkdir -p "$SENT_UTILS"
+# Git Bash/Windows：无后缀 PE 二进制拷贝执行不可靠——桩一律微脚本，绝对路径 exec 原 coreutils
+for _su in mkdir touch; do
+  _abs="$(command -v "$_su" 2>/dev/null || true)"
+  [[ -n "$_abs" ]] || { echo "✗ 测试环境缺 $_su，建不了心跳工具桩" >&2; exit 2; }
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$_abs" > "$SENT_UTILS/$_su"
+  chmod +x "$SENT_UTILS/$_su"
+done
+# 假解释器：<path> <log> [probe_rc] [tick_rc]——记录每次 argv（逐参数一行）与 CWD；
+# 含 -c 的调用退 probe_rc（探测），其余退 tick_rc（tick）。
+sent_fake_py() {
+  cat > "$1" <<FPY
+#!/bin/bash
+{ echo "==="; printf 'ARG:%s\n' "\$@"; echo "CWD:\$(pwd)"; } >> "$2"
+case " \$* " in
+  *" -c "*) exit ${3:-0} ;;
+esac
+exit ${4:-0}
+FPY
+  chmod +x "$1"
+}
+
+echo "══ T6a 哨兵壳静态守卫：零生成期钉死 + 运行时探测齐备 ══"
+if [[ -f "$SENT_WRAPPER" ]] \
+   && ! grep -Eq '^PY="?([A-Za-z]:[/\\]|/)' "$SENT_WRAPPER" \
+   && ! grep -Eq '^PROJ_HERMES="/[a-z]/' "$SENT_WRAPPER" \
+   && grep -qF '_probe_py' "$SENT_WRAPPER" \
+   && grep -qF 'installs/*/environments/*/venv/Scripts/python.exe' "$SENT_WRAPPER" \
+   && grep -qF 'py -3' "$SENT_WRAPPER" \
+   && grep -qF '</dev/null >/dev/null 2>&1' "$SENT_WRAPPER" \
+   && grep -qF -- '--dry-run' "$SENT_WRAPPER"; then
+  ok "壳内无 PY= 钉死路径；运行时探测（venv/py -3/installs glob/全重定向/dry-run 守卫）齐备"
+else
+  bad "哨兵壳静态形态不对：$(grep -nE '^PY=|^PROJ_HERMES=' "$SENT_WRAPPER" | head -3)"
+fi
+
+echo "══ T6b 稳定解释器优先：hermes-agent venv 胜过 PATH python ══"
+T6B_HH="$SENT_N/prefer-hh"; T6B_BIN="$SENT_ROOT/prefer-bin"
+mkdir -p "$T6B_HH/hermes-agent/venv/Scripts" "$T6B_BIN"
+sent_fake_py "$T6B_HH/hermes-agent/venv/Scripts/python.exe" "$T6B_BIN/venv.log"
+sent_fake_py "$T6B_BIN/python"  "$T6B_BIN/path.log"
+sent_fake_py "$T6B_BIN/python3" "$T6B_BIN/path3.log"
+T6B_OUT=$(env "HERMES_HOME=$T6B_HH" "PATH=$T6B_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6B_RC=$?
+if [[ "$T6B_RC" -eq 0 ]] \
+   && grep -qF 'ARG:scripts/sentinel_tick.py' "$T6B_BIN/venv.log" 2>/dev/null \
+   && [[ ! -s "$T6B_BIN/path.log" && ! -s "$T6B_BIN/path3.log" ]]; then
+  ok "tick 落在 hermes-agent venv python；PATH 候选零调用（rc=0）"
+else
+  bad "venv 优先级不对（rc=$T6B_RC）：venv 有 tick=$(grep -c sentinel_tick "$T6B_BIN/venv.log" 2>/dev/null || echo 0)"
+fi
+
+echo "══ T6c 坏候选回退：python3/python 坏探测桩被跳过，py -3 独立 argv 接管 ══"
+T6C_HH="$SENT_N/py3-hh"; T6C_BIN="$SENT_ROOT/py3-bin"
+mkdir -p "$T6C_HH" "$T6C_BIN"
+sent_fake_py "$T6C_BIN/python3" "$T6C_BIN/python3.log" 1
+sent_fake_py "$T6C_BIN/python"  "$T6C_BIN/python.log"  1
+sent_fake_py "$T6C_BIN/py"      "$T6C_BIN/py.log"      0
+T6C_OUT=$(env "HERMES_HOME=$T6C_HH" "PATH=$T6C_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6C_RC=$?
+if [[ "$T6C_RC" -eq 0 ]] \
+   && grep -qx 'ARG:-3' "$T6C_BIN/py.log" 2>/dev/null \
+   && grep -qx 'ARG:-c' "$T6C_BIN/py.log" 2>/dev/null \
+   && grep -qF 'ARG:scripts/sentinel_tick.py' "$T6C_BIN/py.log" 2>/dev/null \
+   && ! grep -qF 'sentinel_tick' "$T6C_BIN/python3.log" "$T6C_BIN/python.log" 2>/dev/null; then
+  ok "py 收到独立 argv（-3 / -c 各占一行）并执行 tick；坏桩只被探测从未 tick（rc=0）"
+else
+  bad "py -3 回退不对（rc=$T6C_RC）：$(head -6 "$T6C_BIN/py.log" 2>/dev/null)"
+fi
+
+echo "══ T6d installs 运行时兜底：stale 环境被跳过、好环境接管（PATH 全坏逼出 glob）══"
+T6D_HH="$SENT_N/inst-hh"; T6D_BIN="$SENT_ROOT/inst-bin"
+mkdir -p "$T6D_HH/installs/appA/environments/stale-env/venv/Scripts" \
+         "$T6D_HH/installs/appB/environments/good-env/venv/Scripts" "$T6D_BIN"
+sent_fake_py "$T6D_HH/installs/appA/environments/stale-env/venv/Scripts/python.exe" "$T6D_BIN/stale.log" 1
+sent_fake_py "$T6D_HH/installs/appB/environments/good-env/venv/Scripts/python.exe" "$T6D_BIN/good.log"
+sent_fake_py "$T6D_BIN/python"  "$T6D_BIN/path.log" 1
+sent_fake_py "$T6D_BIN/python3" "$T6D_BIN/path.log" 1
+sent_fake_py "$T6D_BIN/py"      "$T6D_BIN/path.log" 1
+T6D_OUT=$(env "HERMES_HOME=$T6D_HH" "PATH=$T6D_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6D_RC=$?
+if [[ "$T6D_RC" -eq 0 ]] \
+   && grep -qF 'ARG:scripts/sentinel_tick.py' "$T6D_BIN/good.log" 2>/dev/null \
+   && grep -qF 'ARG:-c' "$T6D_BIN/stale.log" 2>/dev/null \
+   && ! grep -qF 'sentinel_tick' "$T6D_BIN/stale.log" 2>/dev/null; then
+  ok "stale 环境仅被探测即跳过，good-env 接管 tick（rc=0）"
+else
+  bad "installs 兜底不对（rc=$T6D_RC）：good 有 tick=$(grep -c sentinel_tick "$T6D_BIN/good.log" 2>/dev/null || echo 0)"
+fi
+
+echo "══ T6e 全候选失败：rc=127 + 诊断可辨 + 逐候选真探、零 tick、零心跳 ══"
+T6E_HH="$SENT_N/dead-hh"; T6E_BIN="$SENT_ROOT/dead-bin"
+mkdir -p "$T6E_HH/installs/appA/environments/broken-env/venv/Scripts" "$T6E_BIN"
+sent_fake_py "$T6E_HH/installs/appA/environments/broken-env/venv/Scripts/python.exe" "$T6E_BIN/inst.log" 1
+sent_fake_py "$T6E_BIN/python"  "$T6E_BIN/all.log" 1
+sent_fake_py "$T6E_BIN/python3" "$T6E_BIN/all.log" 1
+sent_fake_py "$T6E_BIN/py"      "$T6E_BIN/all.log" 1
+T6E_OUT=$(env "HERMES_HOME=$T6E_HH" "PATH=$T6E_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6E_RC=$?
+# 防假通过：rc=127 与「壳没被拉起」（bash 找不到等启动失败）同码——必须同时看到
+# 诊断子串 + 每个候选的探测记录（PATH python/python3/py 各 1 次 -c 探测、installs 1 次），
+# 才算真走到了全候选探测失败分支，而非壳本身没跑起来
+if [[ "$T6E_RC" -eq 127 ]] \
+   && echo "$T6E_OUT" | grep -q '哨兵找不到 python' \
+   && [[ "$(grep -cx 'ARG:-c' "$T6E_BIN/all.log" 2>/dev/null)" -eq 3 ]] \
+   && [[ "$(grep -cx 'ARG:-c' "$T6E_BIN/inst.log" 2>/dev/null)" -eq 1 ]] \
+   && ! grep -qF 'sentinel_tick' "$T6E_BIN/all.log" "$T6E_BIN/inst.log" 2>/dev/null \
+   && [[ ! -e "$T6E_HH/logs/sentinel_state.json" ]]; then
+  ok "无可用 Python：rc=127 + 诊断「哨兵找不到 python」+ 4 候选全真探（PATH×3 + installs×1）+ 零 tick + 零心跳"
+else
+  bad "全败分支不对（rc=$T6E_RC）：$(echo "$T6E_OUT" | tail -2)"
+fi
+
+echo "══ T6f tick 非零透传：rc 原样上抛、不碰全局心跳 ══"
+T6F_HH="$SENT_N/tickfail-hh"; T6F_BIN="$SENT_ROOT/tickfail-bin"
+mkdir -p "$T6F_HH/hermes-agent/venv/Scripts" "$T6F_BIN"
+sent_fake_py "$T6F_HH/hermes-agent/venv/Scripts/python.exe" "$T6F_BIN/venv.log" 0 7
+T6F_OUT=$(env "HERMES_HOME=$T6F_HH" "PATH=$T6F_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6F_RC=$?
+if [[ "$T6F_RC" -eq 7 ]] && [[ ! -e "$T6F_HH/logs/sentinel_state.json" ]]; then
+  ok "tick rc=7 原样透传，心跳未写"
+else
+  bad "非零透传不对（rc=$T6F_RC）：$T6F_OUT"
+fi
+
+echo "══ T6g dry-run 不写全局心跳 ══"
+T6G_HH="$SENT_N/dryrun-hh"; T6G_BIN="$SENT_ROOT/dryrun-bin"
+mkdir -p "$T6G_HH/hermes-agent/venv/Scripts" "$T6G_BIN"
+sent_fake_py "$T6G_HH/hermes-agent/venv/Scripts/python.exe" "$T6G_BIN/venv.log"
+T6G_OUT=$(env "HERMES_HOME=$T6G_HH" "PATH=$T6G_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" --dry-run 2>&1); T6G_RC=$?
+if [[ "$T6G_RC" -eq 0 ]] \
+   && grep -qx 'ARG:--dry-run' "$T6G_BIN/venv.log" 2>/dev/null \
+   && [[ ! -e "$T6G_HH/logs/sentinel_state.json" ]]; then
+  ok "dry-run 轮 rc=0 但心跳未写（--dry-run 已透传 tick）"
+else
+  bad "dry-run 心跳抑制不对（rc=$T6G_RC）：$T6G_OUT"
+fi
+
+echo "══ T6h 正常成功轮写全局心跳 ══"
+T6H_HH="$SENT_N/ok-hh"; T6H_BIN="$SENT_ROOT/ok-bin"
+mkdir -p "$T6H_HH/hermes-agent/venv/Scripts" "$T6H_BIN"
+sent_fake_py "$T6H_HH/hermes-agent/venv/Scripts/python.exe" "$T6H_BIN/venv.log"
+T6H_OUT=$(env "HERMES_HOME=$T6H_HH" "PATH=$T6H_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" 2>&1); T6H_RC=$?
+if [[ "$T6H_RC" -eq 0 ]] && [[ -f "$T6H_HH/logs/sentinel_state.json" ]]; then
+  ok "成功轮心跳已 touch：\$HERMES_HOME/logs/sentinel_state.json"
+else
+  bad "正常心跳没写（rc=$T6H_RC）：$T6H_OUT"
+fi
+
+echo "══ T6i cwd 与 argv：tick 必在 <project>/.hermes 下收到透传参数 ══"
+T6I_HH="$SENT_N/cwd-hh"; T6I_BIN="$SENT_ROOT/cwd-bin"
+mkdir -p "$T6I_HH/hermes-agent/venv/Scripts" "$T6I_BIN"
+sent_fake_py "$T6I_HH/hermes-agent/venv/Scripts/python.exe" "$T6I_BIN/venv.log"
+T6I_OUT=$(env "HERMES_HOME=$T6I_HH" "PATH=$T6I_BIN:$SENT_UTILS" "${BASH:-/bin/bash}" "$SENT_WRAPPER" --flag-x 2>&1); T6I_RC=$?
+T6I_CWD="$(grep -A4 -F 'ARG:scripts/sentinel_tick.py' "$T6I_BIN/venv.log" 2>/dev/null | grep -m1 '^CWD:' | cut -d: -f2- || true)"
+command -v cygpath &>/dev/null && [[ -n "$T6I_CWD" ]] && T6I_CWD="$(cygpath -m "$T6I_CWD" 2>/dev/null || echo "$T6I_CWD")"
+if [[ "$T6I_RC" -eq 0 ]] \
+   && grep -qx 'ARG:--flag-x' "$T6I_BIN/venv.log" 2>/dev/null \
+   && [[ "$T6I_CWD" == "$PROJ/.hermes" ]]; then
+  ok "tick 在 $PROJ/.hermes 下执行且收到透传 argv（--flag-x）"
+else
+  bad "cwd/argv 不对（rc=$T6I_RC）：CWD=[$T6I_CWD] 期望 [$PROJ/.hermes]"
 fi
 
 echo "══ T7 反斜杠 HERMES_HOME 下 watchdog md5 不误报 ══"
