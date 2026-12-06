@@ -115,6 +115,9 @@ WF_HERMES_PROGRESS_MODEL=
 WF_HERMES_PROGRESS_PROVIDER=
 WF_HERMES_REVIEW_MODEL=
 WF_HERMES_REVIEW_PROVIDER=
+WF_HERMES_DESIGN_MODEL=
+WF_HERMES_DESIGN_PROVIDER=
+WF_HERMES_DESIGN_BASE_URL=
 ```
 
 每项三选一：显式 `模型 + provider`、`inherit-main`（明确继承主会话）、`disabled`（明确停用）。留空表示未配置，**不是继承**。
@@ -126,6 +129,7 @@ WF_HERMES_REVIEW_PROVIDER=
 - `--apply --with-cron` 且进度模型可用时，创建 `hermes-progress-<板>`（每 15 分钟，只读监控 + 报告/评论 prompt，板级钉死 <板>、prompt 要求每条看板命令显式 --board，口径即 S5 四项规定动作：看板状态核对、DEV 门与 QA 门分列（DEV done ≠ QA pass）、阻塞写明 owner 与升级路径、结论附可复跑证据；不挂 kanban-executor 技能）——唯一新增 S5 cron 路径，§四 第 4 步与 §八 第 5 步不再手工建 cron，也无并行/全局巡检 cron；显式模型传 `--model/--provider`。
 - 若部署后才选择进度模型，重新执行一次 `bootstrap-machine.sh --project <项目根> --board <板> --apply --with-cron` 以创建进度 cron。
 - 审核不常驻：由 Hermes 审核上下文执行 `<项目根>/.hermes/scripts/hermes_roles.py review --prompt-file <QA任务书> --workdir <项目根>`；从套件源目录启动时须设 `WF_ENV_FILE=<项目根>/.hermes/config/wf.env`。模型未配置/停用会拒绝启动。
+- hm-design 设计草稿子进程（可选，S3）：`WF_HERMES_DESIGN_MODEL / PROVIDER / BASE_URL` 三键必须**成组**显式给出，**不支持 `inherit-main`**（`disabled` 为显式关闭）。未配置/半配置一律失败关闭：`hermes_roles.py design` 拒绝启动、绝不出网，**存量部署不会被静默迁移**——启用前先与用户确认，再在项目试点中显式打开。密钥走 `WF_HERMES_DESIGN_API_KEY` 环境变量或 `WF_HERMES_DESIGN_KEY_FILE`（相对项目根解析的 git 忽略本地密钥文件），绝不进 wf.env、任务卡或 Git，也绝不落命令行与日志。调用形态：`hermes_roles.py design --stage hld|dd --prompt-file <主会话备好的有界证据 prompt> --workdir <项目根> --draft-name <名>.md`；DD 阶段必须另带 `--approved-hld <用户批准的 HLD 文件> --approved-hld-sha256 <精确摘要>`，不符在任何网络请求之前拒绝。草稿只落 `<项目根>/.hermes/design-drafts/`（独占创建、绝不覆盖）；PRD 证据准备、人类决策、HLD 批准、正式发布与 S4 归主会话/用户，子进程绝不自动晋升草稿。配置源绑定项目自身：design 缺省只读 `<项目根>/.hermes/config/wf.env`（项目部署位），从套件源目录调用时须显式 `WF_ENV_FILE=<项目根>/.hermes/config/wf.env`——缺省与显式同一规则：配置文件必须位于 `--workdir` 项目内（realpath 解析出项目外一律拒绝，含经项目内符号链接链到项目外），指向套件安装树或其它项目一律 `config_binding_invalid` 拒绝启动。项目显式启用后，S3 必须经该项目自身的 `hermes_roles.py design` 调用（先 HLD、待主会话记录用户对 HLD 及其摘要的批准后才跑 DD）；未配置/`disabled` 的既有部署维持主会话自拟设计不变；半配置或调用失败（rc=2，stdout JSON 给出 error 码）必须停下如实上报，不得静默回退为主会话自拟设计。`--approved-hld-sha256` 只绑定批准文件的字节完整性，不构成用户已批准的证明——批准留痕在主会话流程。
 - 不修改主会话或 Claude Code 模型配置；API Key 不进入 wf.env、任务卡或 Git。
 
 ## 四、接线入口：项目根 AGENTS.md 追加 §7

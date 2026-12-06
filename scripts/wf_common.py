@@ -18,14 +18,16 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _ENV_LINE_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
 
 
-def load_config() -> dict:
+def load_config(env_file: str = "") -> dict:
     """读 wf.env，返回 KEY->VALUE 字典。
 
-    路径：环境变量 WF_ENV_FILE 优先，缺省 <SCRIPT_DIR>/../config/wf.env。
+    路径：显式 env_file 参数最优先（design 车道用它绑定项目自身配置），
+    其后环境变量 WF_ENV_FILE，缺省 <SCRIPT_DIR>/../config/wf.env。
+    不传 env_file 的调用方（progress/review 等既有路径）行为不变。
     文件不存在 → 返回 {}（不抛异常，fresh 部署没拷样例也能跑）。
     语法：KEY="value" 与 KEY=value 均可，成对引号去掉；# 注释行与空行跳过。
     """
-    env_file = os.environ.get("WF_ENV_FILE") or os.path.join(
+    env_file = env_file or os.environ.get("WF_ENV_FILE") or os.path.join(
         SCRIPT_DIR, "..", "config", "wf.env"
     )
     cfg: dict = {}

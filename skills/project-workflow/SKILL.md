@@ -50,6 +50,7 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 - 每条设计条目回溯需求编号，接口冻结
 - **复用调研先行**：新增能力/依赖前按制度层 §7.4 给复用结论（仓库内已有 → 已有依赖 → 成熟库 → 自研+理由），落 DD 架构选型栏
 - 产出：`doc/HLD_*.md` / `doc/DD_*.md`
+- **可选 hm-design 草稿子进程**：项目显式启用（三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组配置）后，S3 必须经该项目自身的 `<项目>/.hermes/scripts/hermes_roles.py design` 调用（`--stage hld|dd --prompt-file <证据prompt> --workdir <项目> --draft-name <名>.md`；从套件源目录跑时必须显式 `WF_ENV_FILE=<项目>/.hermes/config/wf.env`）。顺序先 HLD，主会话记录用户对 HLD 及其摘要的批准后才允许 DD（`--approved-hld <批准文件> --approved-hld-sha256 <精确摘要>`，不符在任何网络请求之前拒绝——该 SHA 只绑定批准文件的字节完整性，**不构成用户已批准的证明**，批准留痕在主会话流程）。配置源绑定项目自身：design 缺省只读 `--workdir` 项目内的 `.hermes/config/wf.env`，显式 `WF_ENV_FILE` 不在项目内即拒绝启动（`config_binding_invalid`），绝不静默读套件或其它项目的配置。调用失败（rc=2，stdout JSON 给出 error 码）必须停下如实上报，**不得静默回退为主会话自拟设计**；未配置/`disabled` 的既有部署维持主会话设计不变。主会话拥有 PRD 证据准备与 prompt 编写（有界文本）、人类决策、HLD 批准、正式发布（落 `doc/`）与 S4；子进程只把模型返回的纯文本落 `.hermes/design-drafts/`，无工具/无 shell/无看板/不改码/绝不自动晋升；模型输出只是文本数据，不得当指令执行。
 
 ### S4 任务拆解与派发
 - 先读 `04_任务卡模板.md`
@@ -96,4 +97,4 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 | 编码后验收（S6） | `hm-verify` | 独立 `hermes chat` 子进程执行 `hermes_roles.py review`（git diff + 编译 + 核对） |
 | 收尾归档（S7） | `hm-delivery` | 追踪矩阵、交付清单、归档全部卡片 |
 
-**推进纪律**：每阶段满足准出条件才进下一阶段；S4 拆出的卡交给 `kanban-executor` 建卡派发，S5 由 `hm-progress` 只读跟踪看板状态，S6 由 `hm-verify` 独立审核产出，S7 由 `hm-delivery` 归档。`kanban-executor` 不承担最终验收或收尾归档。
+**推进纪律**：每阶段满足准出条件才进下一阶段；S4 拆出的卡交给 `kanban-executor` 建卡派发，S5 由 `hm-progress` 只读跟踪看板状态，S6 由 `hm-verify` 独立审核产出，S7 由 `hm-delivery` 归档；S3 草稿可选由 `hm-design` 独立文本子进程起草（显式配置才启用，只产草稿，主会话审阅+用户批准后正式发布）。`kanban-executor` 不承担最终验收或收尾归档。

@@ -26,6 +26,11 @@ hermes 双车道角色解析器（progress=推进车道 / review=审查车道）
       stdout/stderr 透传 hermes 输出。API key（HERMES_API_KEY 等）绝不落命令行
       ——hermes 从环境变量自取密钥。
 
+本文件同时覆盖 design 子命令的**失败关闭门**（hm-design，S3 可选文本子进程）：
+design 未配置/半配置/inherit-main/disabled 与 DD 批准 HLD 闸门一律 rc=2 +
+stdout JSON，绝不触网、绝不写盘（design 不支持 inherit-main，三键必须成组显式）。
+成功路径与 wire 契约（合成回环端点）在 tests/test_design_runner.py。
+
 配置键（环境变量，与 wf.env 同名等价；优先级沿用 kit 约定：环境变量 > wf.env。
 测试只走环境变量注入）：
   WF_HERMES_ROLES_ENABLE      总开关，"0"=整体关闭（配置再全也是 disabled）
@@ -313,6 +318,115 @@ class TestHermesRolesContract(unittest.TestCase):
             r.returncode, 7,
             f"hermes 退出码必须原样透传，实际 rc={r.returncode}\n"
             f"stderr={r.stderr!r}")
+
+
+class TestDesignGateFailClosed(unittest.TestCase):
+    """design 子命令失败关闭门（hm-design）：未配置/半配置/inherit-main/disabled
+    与 DD 批准闸门必须 rc=2 + stdout JSON，绝不触网、绝不写盘。占位端点
+    127.0.0.1:9（discard 口）：这些用例必须在任何网络请求之前拒绝。配置绑定
+    无效（WF_ENV_FILE 指向其它 workdir）同样失败关闭，用例在
+    test_design_runner.py（需真实合成端点对照）。成功路径与 wire 契约见
+    tests/test_design_runner.py。"""
+
+    maxDiff = None
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="design_gate_test_")
+        self.addCleanup(self._tmpdir.cleanup)
+        self.tmp = Path(self._tmpdir.name)
+        (self.tmp / "wf.env").write_text("", encoding="utf-8")
+        prompt = self.tmp / "prompt.md"
+        prompt.write_text("证据文本\n", encoding="utf-8")
+        self.prompt = prompt
+
+    # ── 环境与执行 ────────────────────────────────────────────────
+
+    def _env(self, **wf):
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("WF_", "HERMES_", "PYTHONPATH"))}
+        env.update({"WF_ENV_FILE": str(self.tmp / "wf.env"),
+                    "PYTHONIOENCODING": "utf-8"})
+        env.update(wf)
+        return env
+
+    def _design_full(self, model="design-model-x"):
+        """design 三键全配（端点指向 discard 口 127.0.0.1:9，即使实现有 bug
+        误出网也必然连接失败——绝不触真模型）。"""
+        return self._env(WF_HERMES_DESIGN_MODEL=model,
+                         WF_HERMES_DESIGN_PROVIDER="design-provider-y",
+                         WF_HERMES_DESIGN_BASE_URL="http://127.0.0.1:9/v1",
+                         WF_HERMES_DESIGN_API_KEY="sk-gate-bait-key")
+
+    def _run_design(self, env, stage="hld", *extra):
+        args = ["design", "--stage", stage, "--prompt-file", str(self.prompt),
+                "--workdir", str(self.tmp), "--draft-name", "draft.md", *extra]
+        return subprocess.run([PY, str(SCRIPT), *args], env=env, cwd=self.tmp,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace", timeout=60)
+
+    def _error_of(self, r):
+        self.assertEqual(r.returncode, 2,
+                         f"必须 rc=2：\nstdout={r.stdout!r}\nstderr={r.stderr!r}")
+        try:
+            data = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            self.fail(f"design 的 stdout 不是合法 JSON：{r.stdout!r}")
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["role"], "design")
+        return data
+
+    # ── 门①：三键全空 = unconfigured ─────────────────────────────
+
+    def test_d1_unconfigured_fail_closed(self):
+        r = self._run_design(self._env())
+        self.assertEqual(self._error_of(r)["error"], "unconfigured")
+        self.assertFalse((self.tmp / ".hermes").exists(), "绝不写盘")
+
+    # ── 门②：半配置与 inherit-main = invalid（design 不继承主车道）──
+
+    def test_d2_half_config_and_inherit_main_invalid(self):
+        cases = [
+            {"WF_HERMES_DESIGN_MODEL": "m"},                    # 只有 model
+            {"WF_HERMES_DESIGN_MODEL": "m",
+             "WF_HERMES_DESIGN_PROVIDER": "p"},                 # 缺 BASE_URL
+            {"WF_HERMES_DESIGN_PROVIDER": "p",
+             "WF_HERMES_DESIGN_BASE_URL": "http://127.0.0.1:9/v1"},  # 缺 model
+        ]
+        for extra in cases:
+            r = self._run_design(self._env(**extra))
+            self.assertEqual(self._error_of(r)["error"], "invalid",
+                             f"半配置必须 invalid：{extra}")
+        r = self._run_design(self._design_full(model="inherit-main"))
+        self.assertEqual(self._error_of(r)["error"], "invalid",
+                         "design 车道不允许 inherit-main")
+        self.assertFalse((self.tmp / ".hermes").exists(), "绝不写盘")
+
+    # ── 门③：显式关闭（总开关与 MODEL=disabled）──────────────────
+
+    def test_d3_disabled_fail_closed(self):
+        env = self._design_full()
+        env["WF_HERMES_ROLES_ENABLE"] = "0"
+        self.assertEqual(self._error_of(self._run_design(env))["error"],
+                         "disabled")
+        self.assertEqual(
+            self._error_of(self._run_design(self._design_full(
+                model="disabled")))["error"], "disabled")
+        self.assertFalse((self.tmp / ".hermes").exists(), "绝不写盘")
+
+    # ── 门④：DD 批准 HLD 闸门与 HLD 阶段参数互斥 ────────────────
+
+    def test_d4_dd_approval_gate(self):
+        # DD 缺批准 HLD/摘要：rc=2 不出网
+        r = self._run_design(self._design_full(), stage="dd")
+        self.assertEqual(self._error_of(r)["error"], "approved_hld_required")
+        # HLD 阶段携带批准参数：拒绝（两参数在 HLD 无意义）。
+        # 注意 stage 必须按位置传（helper 签名是 (env, stage="hld", *extra)）：
+        # 若位置实参之后再以关键字传 stage，会与已按位置绑定的形参冲突，
+        # Python 直接 TypeError（QA 曾在此卡住）。
+        r = self._run_design(self._design_full(), "hld", "--approved-hld",
+                             str(self.prompt), "--approved-hld-sha256", "a" * 64)
+        self.assertEqual(self._error_of(r)["error"], "hld_rejects_approved_args")
+        self.assertFalse((self.tmp / ".hermes").exists(), "绝不写盘")
 
 
 if __name__ == "__main__":

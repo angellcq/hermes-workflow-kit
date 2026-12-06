@@ -17,6 +17,8 @@
 
 `hm-*` 均为逻辑角色，不注册真实 profile。`cx-*` 已废止；哨兵与派单器只接受 `cc-*`。
 
+`hm-design` 补充口径（S3 草稿子进程，可选）：HLD/DD 卡的 Owner 仍是 Hermes 主会话；独立纯文本子进程（`hermes_roles.py design` → `scripts/design_runner.py`）只把模型返回的文本落成 `<项目>/.hermes/design-drafts/` 草稿——它没有卡、没有 assignee、不进派单链路（无 claim/complete/archive）。DD 起草前必须有用户已批准的 HLD 文件+精确 SHA256（子进程在出网前校验，不符拒绝）。三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用，未配置/半配置一律失败关闭，**不支持 inherit-main**；主会话保留 PRD 证据准备、人类决策、正式发布与 S4。§7 的「不用 subagent 做需求/概设/详设」指**决策权**不外移——草稿子进程不做任何决策，只产出待审文本。
+
 单一事实源：卡面负责人手填 = 迟早与 assignee 打架。
 
 ## 2. 阶段码与卡清单（标准 Tier 2）

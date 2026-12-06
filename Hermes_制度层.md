@@ -261,8 +261,11 @@ python .hermes/scripts/pipeline.py \
 | 主会话 | 用户当前 Hermes 会话 | S1～S4：澄清、PRD/HLD/DD、任务拆解 | 不持续巡检，不作 QA 结论，不写代码 |
 | 进度跟踪 | 独立 cron Agent，逻辑键 `hm-progress` | S5 四项规定动作：看板状态（只 read/report/comment）、门聚合、阻塞归属与升级、证据留痕 | 不做生命周期流转，不重复派单，不代替审核 |
 | 审核 | 独立 `hermes chat` 子进程，逻辑键 `hm-verify/hm-delivery` | S6～S7：独立测试、diff 核对、QA 报告与归档 | 不修代码，不采信 Claude 自报 |
+| 设计草稿（可选） | 独立纯文本子进程，逻辑键 `hm-design`（实现 `scripts/design_runner.py`，经 `hermes_roles.py design` 调用） | S3：按主会话给定的 prompt（来源证据由主会话内联）产出 HLD/DD 草稿到 `.hermes/design-drafts/` | 无工具/无 shell/无看板/不改码，不自动读仓库文件，模型输出只是文本绝不当指令，绝不自动晋升正式文档 |
 
 进度跟踪与审核可分别使用独立 `provider/model`，也可由用户在部署时明确选择 `inherit-main` 或 `disabled`。未配置时部署器必须询问；非交互部署只提示 `MODEL_CONFIG_REQUIRED`，绝不自动继承。主会话模型由使用人员负责，部署器不修改；API Key 只走 Hermes 既有凭据，不写入项目配置。
+
+设计草稿（`hm-design`）同样必须在部署时显式决策，但**不支持 `inherit-main`**：三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 必须成组显式给出（`disabled` 为显式关闭）；未配置/半配置一律失败关闭（`hermes_roles.py design` 拒绝启动、绝不出网），既有部署不会被静默迁移——启用前先与用户确认，再在项目试点中显式打开。DD 起草必须携带用户已批准的 HLD 文件与其精确 SHA256（不符在任何网络请求之前拒绝）；密钥走 `WF_HERMES_DESIGN_API_KEY` 环境变量或 `WF_HERMES_DESIGN_KEY_FILE` 指定的 git 忽略本地文件，绝不写入 wf.env、任务卡或 Git，也绝不落日志与命令行。项目显式启用后，S3 必须经该项目自身的 `.hermes/scripts/hermes_roles.py design` 调用：配置源绑定项目自身（缺省读 `<项目根>/.hermes/config/wf.env`；显式 `WF_ENV_FILE` 必须位于该项目内，指向套件安装树或其它项目一律拒绝启动），先 HLD、待主会话记录用户对 HLD 及其摘要的批准后才允许 DD。调用失败必须停下如实上报（stdout JSON 错误码），**不得静默回退主会话自拟设计**；未配置/`disabled` 的存量部署维持主会话设计不变。批准 HLD 的 SHA256 只绑定文件字节完整性，**不构成用户已批准的证明**——批准留痕在主会话流程。
 
 **巡检只发现和上报**：watchdog 不执行验收、`complete/archive` 或提交推送；`DONE_UNVERIFIED` 转交 Hermes 审核。进度跟踪只读扫描、写进度/异常评论，QA/CLS 状态由审核独占。
 
