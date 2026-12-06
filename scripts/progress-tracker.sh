@@ -37,6 +37,16 @@ if [[ ${#PY[@]} -eq 0 ]]; then
   exit 3
 fi
 
+# 进度快照（只读指纹器，hm-progress monitor 依赖件）：同目录存在才跑（缺文件 =
+# 旧部署/测试夹具，静默跳过）。路径先 to_native 归一（MSYS /d/... 原生 python 不认，
+# Errno 2 同款坑）；失败打 PROG_ERROR 行即返——下方 watchdog exec 必须照常执行。
+SNAPSHOT="$(to_native "${SCRIPT_DIR}/progress_snapshot.py")"
+if [[ -f "$SNAPSHOT" ]]; then
+  if ! "${PY[@]}" "$SNAPSHOT" --board "$BOARD"; then
+    echo "PROG_ERROR progress_snapshot_invocation_failed" >&2
+  fi
+fi
+
 # watchdog 路径必须先归一成原生盘符正斜杠形式再传给 PY（MSYS /d/... 原生 python 不认）
 WATCHDOG="$(to_native "${SCRIPT_DIR}/kanban-watchdog.py")"
 exec "${PY[@]}" "$WATCHDOG" --board "${BOARD}"

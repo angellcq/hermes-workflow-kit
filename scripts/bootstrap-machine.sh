@@ -536,6 +536,22 @@ WRAP
       else
         echo "✗ 仓库缺 $SRC_TRACKER —— 修法：确认仓库完整（git pull）"
       fi
+      # 拷 progress_snapshot.py → 项目 .hermes/scripts/（tracker 的只读指纹依赖件，
+      # 与 tracker 同一套 backup/cmp 逻辑：一致跳过、有旧副本先备份、缺失报仓库不全）
+      SRC_SNAP="$ROOT/scripts/progress_snapshot.py"
+      DST_SNAP="$PROJ/.hermes/scripts/progress_snapshot.py"
+      if [[ -f "$SRC_SNAP" ]]; then
+        mkdir -p "${DST_SNAP%/*}"
+        if [[ -f "$DST_SNAP" ]] && cmp -s "$SRC_SNAP" "$DST_SNAP" 2>/dev/null; then
+          echo "[apply] progress_snapshot 已是最新，跳过"
+        else
+          [[ -f "$DST_SNAP" ]] && cp "$DST_SNAP" "$DST_SNAP.bak.$TS"
+          cp "$SRC_SNAP" "$DST_SNAP"
+          echo "[apply] progress_snapshot 已拷：$DST_SNAP"
+        fi
+      else
+        echo "✗ 仓库缺 $SRC_SNAP —— 修法：确认仓库完整（git pull）"
+      fi
       # 包装壳：设 WF_BOARD / WF_STATE_FILE（项目心跳文件）后 exec 项目侧 tracker。
       # cron 侧 --workdir 已指项目根；包装壳自身不 cd，路径全部按生成时项目路径写死。
       PWRAPPER="$HH/scripts/progress-$BOARD.sh"
@@ -561,15 +577,14 @@ PWRAP
         echo "[apply] cron hermes-progress-$BOARD 已挂，跳过"
       else
         # 显式模型才带 --model/--provider；inherit-main 时 _model_args 为空（继承主模型）
-        _PROGRESS_PROMPT="只读进度监控：只允许读取看板与卡状态、汇报进度、在卡上评论（read/report/comment）；禁止 complete/archive/commit/push 及任何改卡、改仓、推远端操作"
-        echo "[apply] 挂 progress cron：hermes cron create \"every 15m\" \"$_PROGRESS_PROMPT\" --name hermes-progress-$BOARD --monitor-script progress-$BOARD.sh --workdir $PROJ_N --skill kanban-executor --deliver local ${_model_args[*]:-（继承主模型）}"
+        _PROGRESS_PROMPT="只读进度监控看板 ${BOARD}，四职责：板是事实源同步状态；聚合门禁；探测升级阻塞；证据追溯。本次看板钉死为 ${BOARD}：每一条看板读取/评论命令都必须显式携带 --board ${BOARD}（包装壳导出的 WF_BOARD 只供 monitor 脚本使用，不会自动作用到你的 kanban 命令）。只允许读取看板与卡状态、汇报进度、在卡上评论（read/report/comment）。门禁聚合：DEV 门与 QA 门分列上报，DEV done ≠ QA pass，QA 证据缺失或报错一律登记为未验证（unverified），不代 QA 下判定。阻塞探测升级：每条阻塞写明 owner 与升级路径。证据追溯：结论附可复跑证据。禁止 complete/block/claim/archive/commit/push 及任何改卡改仓操作"
+        echo "[apply] 挂 progress cron：hermes cron create \"every 15m\" \"$_PROGRESS_PROMPT\" --name hermes-progress-$BOARD --monitor-script progress-$BOARD.sh --workdir $PROJ_N --deliver local ${_model_args[*]:-（继承主模型）}"
         # hermes cron create 不支持 --prompt：提示词走第二个位置参数（schedule 后紧跟）
         if ! "$HERMES_EXE" cron create "every 15m" \
             "$_PROGRESS_PROMPT" \
             --name "hermes-progress-$BOARD" \
             --monitor-script "progress-$BOARD.sh" \
             --workdir "$PROJ_N" \
-            --skill kanban-executor \
             --deliver local \
             ${_model_args[@]+"${_model_args[@]}"}; then
           echo "✗ 挂 progress cron 失败 —— 修法：手动跑上一行 [apply] 里的 hermes cron create 命令"

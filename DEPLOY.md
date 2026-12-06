@@ -72,15 +72,21 @@ cp -r "$SRC/config" "$PROJ/.hermes/"
 cp -r "$SRC/scripts" "$PROJ/.hermes/"
 cp -r "$SRC/通用角色库" "$PROJ/.hermes/"
 
-# ═══ 4. 看板巡检 watchdog（可选，推荐；HOME 级，不是项目级）═══
-# 派发后自动巡检：卡完成/超时/悬空/lane 断头 → 主动通知并处置；无变化零 token
+# ═══ 4. S5 进度跟踪 cron（唯一新增 S5 路径 = 板级 hermes-progress-<板>；本步不手工建任何 cron）═══
+# S5 进度监控不建并行/全局巡检 cron——旧文档的无 --board 全局 kanban-board-watchdog 注册方式废弃：
+# 不带 --board 会回落全局当前板，且没有进度快照，不能作为 S5 路径。唯一新增 S5 路径是
+# bootstrap 挂的板级进度 cron hermes-progress-<板>：scripts/bootstrap-machine.sh --apply --with-cron
+# 在进度模型可用时自动创建（模型 gate 见 §四之一，接线步骤见 §八 第 4/5 步；每 15 分钟，
+# 只读监控 + 报告/评论，--monitor-script progress-<板>.sh 按板钉死，prompt 内含板名并要求
+# 每条看板命令显式 --board，口径即 S5 四项规定动作，详见 §四之一）。
+# 进度 cron 不挂 --skill kanban-executor——该技能仍完整保留给 S4 建卡派发与看板处置场景，
+# 勿从其他任何地方移除 kanban-executor。
+# 既有遗留全局 watchdog（脚本副本与既有 cron）保持原样不动、不随新部署复制；
+# 已部署环境的既有进度 cron 亦不随本文档自动变化，如需按新口径刷新其 prompt，
+# 属变更操作，须另行获得授权后执行。
+# kanban-watchdog.py 全局脚本副本仍需就位（遗留 watchdog 与验收 V10 用；bootstrap --apply 动作 3 亦自动拷贝）：
 cp "$SRC/scripts/kanban-watchdog.py" "$LOCALAPPDATA/hermes/scripts/"   # Windows（cron 要求脚本在 HERMES_HOME/scripts 下）
 # Linux/macOS: cp "$SRC/scripts/kanban-watchdog.py" ~/.hermes/scripts/
-# 注册 cron（monitor 模式：指纹不变不唤醒 agent；变化才跑处置 prompt；CLI 只有 --monitor-script 这个参数名）：
-hermes cron create "every 15m" \
-  "你是 Hermes 进度跟踪。只读取并报告 monitor 指纹 diff：CLAIM_PENDING/ASSIGNEE_DRIFT/IN_PROGRESS_TIMEOUT/BLOCKED/BRIDGE_LANE_DEAD/STALE/DIAG_ACTIVE 说明异常并给建议；DONE_UNVERIFIED 只登记为待 Hermes 审核。只允许进度报告与异常评论；禁止 complete/archive/commit/push，禁止代替审核验收。中文简报收尾。" \
-  --name kanban-board-watchdog --skill kanban-executor \
-  --monitor-script kanban-watchdog.py --deliver "feishu,bot-chat"
 
 # ═══ 5. 建看板 ═══
 # <slug> 必须与该项目 config/wf.env 的 WF_BOARD 完全一致——不一致的后果：
@@ -117,7 +123,7 @@ WF_HERMES_REVIEW_PROVIDER=
 
 - 交互 TTY：资产部署完成后逐项询问，写入用户明确选择。
 - 非交互：打印 `MODEL_CONFIG_REQUIRED role=progress|review`，不阻塞静态资产部署，也绝不自动继承。
-- `--apply --with-cron` 且进度模型可用时，创建 `hermes-progress-<板>`（每 15 分钟，只读监控 + 报告/评论 prompt），显式模型传 `--model/--provider`。
+- `--apply --with-cron` 且进度模型可用时，创建 `hermes-progress-<板>`（每 15 分钟，只读监控 + 报告/评论 prompt，板级钉死 <板>、prompt 要求每条看板命令显式 --board，口径即 S5 四项规定动作：看板状态核对、DEV 门与 QA 门分列（DEV done ≠ QA pass）、阻塞写明 owner 与升级路径、结论附可复跑证据；不挂 kanban-executor 技能）——唯一新增 S5 cron 路径，§四 第 4 步与 §八 第 5 步不再手工建 cron，也无并行/全局巡检 cron；显式模型传 `--model/--provider`。
 - 若部署后才选择进度模型，重新执行一次 `bootstrap-machine.sh --project <项目根> --board <板> --apply --with-cron` 以创建进度 cron。
 - 审核不常驻：由 Hermes 审核上下文执行 `<项目根>/.hermes/scripts/hermes_roles.py review --prompt-file <QA任务书> --workdir <项目根>`；从套件源目录启动时须设 `WF_ENV_FILE=<项目根>/.hermes/config/wf.env`。模型未配置/停用会拒绝启动。
 - 不修改主会话或 Claude Code 模型配置；API Key 不进入 wf.env、任务卡或 Git。
@@ -180,8 +186,10 @@ PROJ/
 
 ## 八、换机检查单（新机器从零到哨兵跑通）
 
-按顺序 7 步，每步一条可粘贴命令 + 期望输出。前 4 步交给 `scripts/bootstrap-machine.sh`，
-第 5 步必须手工建（bootstrap 不管巡检 cron）；第 7 步起由 `scripts/verify-deploy.sh`
+按顺序 7 步，每步一条可粘贴命令 + 期望输出。前 4 步交给 `scripts/bootstrap-machine.sh`
+（第 4 步 `--with-cron` 顺带挂板级进度 cron `hermes-progress-<板>`，进度模型可用时，见 §四之一），
+第 5 步只确认该 cron 已挂、不手工建任何巡检/进度 cron（S5 无并行/全局 cron）；
+第 7 步起由 `scripts/verify-deploy.sh`
 统一验收（原第 6/7 步的手动哨兵/watchdog 核对已并入验收项 V9/V10）。
 
 ```bash
@@ -200,11 +208,13 @@ bash scripts/bootstrap-machine.sh --project <项目根> --board <板> --apply
 # ── 4. 哨兵接线（生成 $HERMES_HOME/scripts/sentinel-<板>.sh 包装壳 + 建哨兵 cron）──
 bash scripts/bootstrap-machine.sh --project <项目根> --board <板> --apply --with-cron
 
-# ── 5. 手工建巡检 cron（bootstrap 不管这条，必须手建）──
-hermes cron create "every 15m" \
-  "你是 Hermes 进度跟踪。只读取并报告 monitor 指纹 diff：CLAIM_PENDING/ASSIGNEE_DRIFT/IN_PROGRESS_TIMEOUT/BLOCKED/BRIDGE_LANE_DEAD/STALE/DIAG_ACTIVE 说明异常并给建议；DONE_UNVERIFIED 只登记为待 Hermes 审核。只允许进度报告与异常评论；禁止 complete/archive/commit/push，禁止代替审核验收。中文简报收尾。" \
-  --name kanban-board-watchdog --skill kanban-executor \
-  --monitor-script kanban-watchdog.py --deliver "feishu,bot-chat"
+# ── 5. 确认 S5 进度 cron（唯一新增 S5 路径 = 第 4 步 --with-cron 自动挂的板级 hermes-progress-<板>；不手工建巡检 cron）──
+hermes cron list | grep "hermes-progress-<板>"
+# 期望：输出含 hermes-progress-<板>（每 15 分钟，板级钉死 --board、有进度快照）。
+# 没有 → 按 §四之一 显式配置 WF_HERMES_PROGRESS_MODEL（inherit-main / disabled / 模型名+provider）
+# 后重跑第 4 步即可自动补建；不手工建全局巡检 cron、不建并行/全局 cron
+# （旧的无 --board 全局 kanban-board-watchdog 注册方式废弃：回落全局当前板、无进度快照）。
+# 既有遗留全局 watchdog 保持原样不动；既有进度 cron prompt 刷新属变更操作，须另行获得授权后执行。
 
 # ── 6. 手动跑一轮哨兵，验证派单链路 ──
 python "$HERMES_HOME/scripts/sentinel-<板>.sh"

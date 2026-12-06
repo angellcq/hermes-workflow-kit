@@ -58,7 +58,7 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
   `hermes kanban --board <板> create` 上板 → 自验 `hermes kanban --board <板> list` 含本卡 id → 写 TASK.md → 认领派发。
   **禁止**先写 TASK.md 或先建 worktree 再"回头补卡"；TASK.md 的"当前状态"仅是缓存，看板才是事实源
 - **命令必须显式带 `--board`**；`--assignee` 填外部执行者 lane 名而非真实 profile 名，防网关自动抢单（规则见 `kanban-executor` 铁律 2）
-- 派发策略：独立并行 / 依赖串行 / 同文件强制串行（串行约束用 `link <子卡> <父卡>` 显式表达，不靠记忆）
+- 派发策略：独立并行 / 依赖串行 / 同文件强制串行（依赖边 `link <父卡> <子卡>` 先父后子落板，本批新建卡用 `create --parent <父卡id>` 直接挂父；六段卡按原生 DEV→QA→下游链连边，DEV done ≠ QA pass；不靠记忆）
 - **准出（硬闸门）**：本批每张卡都必须在回复中报告 `t_xxxxxxxx` 看板 id + 状态，且 `hermes kanban --board <板> list`
   实测条数 = 卡片数。**缺任一 id 即 S4 未准出，不得进入 S5，不得声称"任务已创建到看板"**
 
@@ -67,7 +67,10 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 - 检查点驱动：派发确认时 / 里程碑 / 用户询问 / 阻塞时
 - 状态机：TODO → IN_PROGRESS → IN_REVIEW → DONE / BLOCKED（文档口径词；落库真名为 ready/running/review/done/blocked，对照表见 `kanban-executor`，查卡扫描一律用真名）
 - 进度预警：<70% 黄警 / <50% 红警
-- 只读核对、进度报告与异常评论；不得 complete/archive，不代替 S6 审核。
+- **四项规定动作**：①看板状态核对——唯一事实源，命令显式 `--board`，只 read/report/comment，不做生命周期流转（claim/complete/archive/promote/reclaim 禁止）；②门聚合——DEV 门与 QA 门分列上报，DEV done ≠ QA pass；③阻塞归属与升级——每条阻塞写明 owner 与升级路径；④证据留痕——结论附可复跑证据。
+- 检查点驱动：派发确认时 / 里程碑 / 用户询问 / 阻塞时
+- 状态机：TODO → IN_PROGRESS → IN_REVIEW → DONE / BLOCKED（文档口径词；落库真名为 ready/running/review/done/blocked，对照表见 `kanban-executor`，查卡扫描一律用真名）
+- 进度预警：<70% 黄警 / <50% 红警
 - **用户催进度时**：必须立即带真实工具结果，已完成步骤、当前阻塞和证据一次说清，不空报“我去看看”。
 
 ### S6 最终验证（Hermes 审核）
@@ -75,10 +78,12 @@ S0 需求受理 → S1 需求澄清 → S2 PRD编写 → S3 HLD/DD设计
 - 需求覆盖：追踪矩阵每条需求 → ≥1 张 DONE 卡 → ≥1 通过验证项
 - 交付物完整：文档齐套 / 版本一致 / 变更闭合 / 异常清零
 - 编码交付：独立核对 diff/files_scope，重跑项目构建与测试，不采信 Claude 自报。
+- **结论前置检核**：下判定前验证检出干净未改动——`git status --short` 为空且 HEAD 等于被验 DEV 卡的精确 revision；独立测试/diff 的证据写完回读核对。
+- **通过落库**：`complete <QA卡> --summary "<结论>" --metadata '{"wf_qa_v1":{"verdict":"pass","dev_task_id":"<DEV卡ID>","commit":"<revision>","evidence":"<报告路径>"}}'`，写后 `show` 回读；退回或证据缺失只写评论，不做 `complete`。
 
 ### S7 归档交付（Hermes 审核）
 - `hm-delivery` 完成追踪矩阵和交付清单后归档全部卡片（done≠archived）。
-- 巡检不执行 complete/archive/commit/push。
+- S7 只做 archive，不重开验证、不改码；巡检不执行 complete/archive/commit/push。
 
 ## 三技能分工（本技能是入口）
 

@@ -90,7 +90,7 @@
 **派单路由键与负责人**：`assignee` 是**派单路由键，不是人名字段**——`cc-<角色>` = 派给对应 Claude Code 子 agent；`hm-analysis/hm-design` = Hermes 主会话；`hm-progress` = Hermes 进度跟踪；`hm-verify/hm-delivery` = Hermes 审核。`hm-*` 均为逻辑角色，**不注册真实 Hermes profile**。卡面「负责人」由用途派生，不手填，保持单一事实源。全流程不存在 `cx-*` 合法路由。
 **铁律：assignee 禁止填真实 Hermes profile 名（`default` 等）**——命中 profile 会被网关内置 dispatcher 认领并启动 Hermes worker，等于把编码活派回协调者自己。
 
-**依赖必须落板**：依赖关系一律用 `hermes kanban link <子卡> <父卡>` 建边，父卡未 done 时子卡由看板自动压回 `todo`、父卡全 done 后自动升 `ready`。只在任务卡文字里写"依赖"等于没有依赖（下游会被提前派发）。`unlink` 慎用：解除瞬间子卡即满足依赖变 `ready`，此时若有派发器在跑会被立即派出去，是双派双写事故的经典触发路径。
+**依赖必须落板（原生 DEV→QA→下游）**：六段卡按阶段原生链连边——QA 卡依赖全部 DEV 卡，下游卡依赖 QA 卡。依赖关系一律用 `hermes kanban link <父卡> <子卡>` 建边（先父后子）；本批新建的子卡一律 `create --parent <父卡id>` 直接挂父，已存在的卡补 `link`。父卡未 done 时子卡由看板自动压回 `todo`、父卡全 done 后自动升 `ready`。**DEV done ≠ QA pass**：DEV 卡完成只是开发自验收口，下游放行以 QA 卡通过为准。派单链路保持不变：哨兵/巡检对过期未跑的 QA 卡不予认领、不自动 block，只上报。只在任务卡文字里写"依赖"等于没有依赖（下游会被提前派发）。`unlink` 慎用：解除瞬间子卡即满足依赖变 `ready`，此时若有派发器在跑会被立即派出去，是双派双写事故的经典触发路径。
 
 **派发策略**：
 
@@ -115,10 +115,12 @@
 ## 三、进度跟踪与验证
 
 - 任务状态机（卡面三态）：**待执行 → 正在运行 → 已完成**。板真态映射见模板 08 §2.1（待执行 = `todo`/`ready`，异常子态 `blocked`/`scheduled`/`triage`；正在运行 = `running`，复核子态 `review`；已完成 = `done` → `archived`）。跳级（`ready`→`done`）与越级（`todo`→`running`）均违规
+- **S5 四项规定动作（进度跟踪 `hm-progress` 职责全集，超出即越权）**：①看板状态核对——看板为唯一事实源，命令显式 `--board`，只 read/report/comment，不做任何生命周期流转（claim/complete/archive/promote/reclaim/改状态禁止）；②门聚合——DEV 门与 QA 门分列汇总上报，DEV done ≠ QA pass；③阻塞归属与升级——每条阻塞写明 owner（谁解）与升级路径；④证据留痕——每次核对与结论附可复跑证据
 - 检查频率：**检查点驱动**——派发确认时、里程碑完成时、用户询问时、出现阻塞时各核对一次；有定时需求时用框架定时任务（cron），不依赖对话自觉
 - 预警规则：进度 < 预期 70% 黄色预警（询问阻塞原因）；< 50% 红色预警（上报并启动应急）；关键路径延期立即重新排期并通知相关方
 - BLOCKED 超过一个检查周期未解，升级为协商议题
 - 最终验证双维度：**需求覆盖**（追踪矩阵每条需求 → 至少一张 DONE 任务卡 → 至少一个通过的验证项）+ **交付物完整**（文档齐套、版本号一致、变更闭合、异常清零）
+- **QA 通过落库口径（S6→S7）**：审核通过以 `complete --metadata` 写入 `wf_qa_v1` 对象落库（`verdict:"pass"`、`dev_task_id`、`commit`（被验 DEV 卡精确 revision）、`evidence`）；下结论前先验证检出干净未改动（`git status --short` 为空且 HEAD = 被验 revision），写入后 `show` 回读核对。退回或证据缺失只写评论、不做 `complete`；S7 只做 `archive`
 - 记忆纪律：重要决策、架构选型、里程碑 → 写入记忆；用户要求记住 → 立即记忆；跨会话先检索再行动
 - 看板纪律：以框架内置 `hermes kanban` 为事实源，状态变更立即同步；聊天口头进度仅为输入信号，须核实后落板
 
@@ -257,7 +259,7 @@ python .hermes/scripts/pipeline.py \
 | 部分 | 执行上下文 | 职责 | 禁止 |
 |---|---|---|---|
 | 主会话 | 用户当前 Hermes 会话 | S1～S4：澄清、PRD/HLD/DD、任务拆解 | 不持续巡检，不作 QA 结论，不写代码 |
-| 进度跟踪 | 独立 cron Agent，逻辑键 `hm-progress` | S5：看板状态、依赖、超时、阻塞与进度报告 | 不重复派单，不 complete/archive，不代替审核 |
+| 进度跟踪 | 独立 cron Agent，逻辑键 `hm-progress` | S5 四项规定动作：看板状态（只 read/report/comment）、门聚合、阻塞归属与升级、证据留痕 | 不做生命周期流转，不重复派单，不代替审核 |
 | 审核 | 独立 `hermes chat` 子进程，逻辑键 `hm-verify/hm-delivery` | S6～S7：独立测试、diff 核对、QA 报告与归档 | 不修代码，不采信 Claude 自报 |
 
 进度跟踪与审核可分别使用独立 `provider/model`，也可由用户在部署时明确选择 `inherit-main` 或 `disabled`。未配置时部署器必须询问；非交互部署只提示 `MODEL_CONFIG_REQUIRED`，绝不自动继承。主会话模型由使用人员负责，部署器不修改；API Key 只走 Hermes 既有凭据，不写入项目配置。
