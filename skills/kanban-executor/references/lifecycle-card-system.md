@@ -32,7 +32,7 @@ ID 规范 `T-<模块>-<阶段码>-<序号>`，阶段码：`AN` 分析 / `HLD` �
 | 详细设计 | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
 | 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | DD-1 | 分支 commit + done-flag + DoD 勾选 |
 | 验收测试 | `QA-1` | Hermes 审核 | `hm-verify` | 全部 DEV | 交付验证报告 + 看板 comment 证据 |
-| 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 文档入库 + 追踪矩阵闭环 + 复盘 + 板归档 |
+| 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 本地合入、验证与清理证据（适用时）+ 文档归档 + 追踪矩阵闭环 + 复盘 + 本批看板归档 |
 
 DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边表达，不靠记忆。
 
@@ -61,7 +61,7 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 | 8 | running → done | 验收人 | DoD 逐条 + 独立构建/实测证据 | `complete --summary "<证据>"` |
 | 9 | running → blocked | 派发器 | 失败≥3 或 lane 崩×2 | `block <id> "<原因>"` |
 | 10 | blocked → ready | Hermes | 原因解除 | `unblock <id>` |
-| 11 | done → archived | 收尾卡 | 报告归档 + 追踪矩阵闭环 | `archive <id>` |
+| 11 | done → archived | `hm-delivery` | 按模板 13 核对本地合入、验证与清理证据（无代码改动标不适用），交付清单及追踪矩阵闭合 | 先 `comment` 留痕，再 `archive <id>` 并读回 |
 
 禁止：`ready→done`（跳级）、`todo→running`（依赖未满足）、`running→ready`（除 TTL 回收并留 comment）。
 
@@ -89,8 +89,8 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 ## 7. 子代理放哪里
 
 - **用**：验收复核（必须换模型——同模型自验等于没验）、大规模只读调研（输出易污染主上下文）。
-- **不用**：需求/概设/详设（需用户对话决策权，subagent 无提问权）、收尾归档（机械 3-5 条命令）、
-  开发（已有外部编码 lane，再套一层 = 双倍开销 + 状态两处维护）。
+- **S7**：由专用 `hm-delivery` 独立审核子进程按 `project-workflow` 的 S7 和模板 13 执行；授权确认由主会话与用户完成，不交给通用 subagent 或派发器。
+- **不用**：需求/概设/详设（需用户对话决策权，subagent 无提问权）、开发（已有外部编码 lane，再套一层 = 双倍开销 + 状态两处维护）。
 - **绝不**建「虚拟员工 profile」：profile 就是 dispatcher 的派发单元，等于给抢单开入口。
 
 ## 8. 落地时的口径裁决（避免同一问题反复问用户）

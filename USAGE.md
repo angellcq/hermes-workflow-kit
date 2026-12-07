@@ -32,7 +32,7 @@ S5 跟踪（hm-progress 四项规定动作：看板核对只 read/report/comment
    ↓
 S6 验证（独立测试/diff，精确 revision，检出干净才判；通过经 complete --metadata wf_qa_v1 落库）
    ↓
-S7 归档（只 archive：看板卡片 + 交付报告）
+S7 归档交付（获授权后本地快进合入 → 验证 → 清理本批临时分支/worktree → 看板归档；不自动推送）
 ```
 
 ## 三、自动模式典型流程（autonomous-delivery）
@@ -110,7 +110,7 @@ hermes kanban --board <板> create "<标题>" --assignee cc-backend-developer --
 | `logs/sentinel_state.json` | `updated_at` 一直在更新；`cooldown`/`fails` 随派单变化 | mtime 超 900 秒 → watchdog 报 `SENTINEL_DEAD` |
 | watchdog 输出 | 只有 `BOARD ...` 与 `DONE_UNVERIFIED`（待验收） | 出现 `ASSIGNEE_DRIFT` = 有卡会被网关抢单；`SENTINEL_DEAD` = 哨兵僵死 |
 
-**哨兵只派不验收**：卡被派出去后 `dispatch-lane.sh` 会 claim→跑 Claude lane→三态产出校验→complete/block；最终 QA/CLS 由独立 Hermes 审核子进程执行，QA 通过以 `complete --metadata '{"wf_qa_v1":{"verdict":"pass","dev_task_id":...,"commit":...,"evidence":...}}'` 落库（DEV done ≠ QA pass），退回/证据缺失只评论不 complete，S7 只 archive。进度 cron 与 watchdog 只做 S5 四项规定动作（看板核对仅 read/report/comment、门聚合、阻塞归属与升级、证据留痕）；派单链路不变，不认领过期 QA 卡、不自动 block。熔断（连续 3 次失败）会把卡 block 成
+**哨兵只派不验收**：卡被派出去后 `dispatch-lane.sh` 会 claim→跑 Claude lane→三态产出校验→complete/block；最终 QA/CLS 由独立 Hermes 审核子进程执行，QA 通过以 `complete --metadata '{"wf_qa_v1":{"verdict":"pass","dev_task_id":...,"commit":...,"evidence":...}}'` 落库（DEV done ≠ QA pass），退回/证据缺失只评论不 complete。S7 由 `hm-delivery` 按模板 13 先完成本地合入、验证和清理，再归档本批卡片。进度 cron 与 watchdog 只做 S5 四项规定动作（看板核对仅 read/report/comment、门聚合、阻塞归属与升级、证据留痕）；派单链路不变，不认领过期 QA 卡、不自动 block。熔断（连续 3 次失败）会把卡 block 成
 `needs_input`，等人工介入。
 
 ### 部署后验收：一条命令
