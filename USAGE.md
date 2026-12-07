@@ -131,6 +131,7 @@ V1..V10 逐项验收（仓库自检 / bootstrap 接线 / 10 个 cc- 角色 / 全
 ## 七、注意事项
 
 - **hm-design 草稿子进程（可选，默认关闭）**：S3 草稿可由独立纯文本子进程起草（`hermes_roles.py design`）；三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用（不支持 `inherit-main`），未配置/半配置失败关闭。配置源绑定项目自身：缺省读 `<项目>/.hermes/config/wf.env`，从套件源目录跑须显式 `WF_ENV_FILE` 指向项目内该文件（套件/其它项目的配置一律拒绝）。显式启用后 S3 必须经项目自身的 `hermes_roles.py design` 调用，先 HLD、主会话记录用户批准（含摘要）后才跑 DD；调用失败即停下如实上报，**不静默回退主会话自拟**，绝不自动晋升或进 S4；批准 SHA 只绑定文件字节，不构成批准证明。主会话负责 PRD 证据准备与 prompt、人类决策、HLD 批准、正式发布与 S4；子进程只落 `.hermes/design-drafts/` 草稿，无工具/无看板/不改码。
+- **hm-design-review 设计评审子进程（可选，默认关闭）**：PRD→HLD、HLD→DD 两道闸门的独立评审，`hermes_roles.py design-review --stage prd|hld`；三键 `WF_HERMES_DESIGN_REVIEW_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用（不支持 `inherit-main`），未配置/半配置失败关闭。必须与起草模型不同源（防自审，启动前硬校验）。verdict 代码重算（任一硬项 fail → verdict=fail），不采信模型自报。自动推进条件 = verdict=pass 且无 P0/P1 且敏感条目全空，由主会话写 approval 记录并推进，同时发摘要通知、保留撤回通道；不满足时停下等人工批准。调用失败 rc=2 + JSON 错误码，**不得静默回退自审自批**（可显式人工批准并留痕 approved_by=user）。评审记录落 `.hermes/design-reviews/`，独占创建、绝不覆盖。
 - **模板铁律不变**：先读后写、按节填写、`【】` 占位符清零、`>💡` 指引定稿删除
 - **协商触发**：歧义/冲突/复杂度命中即开会（L2+），L3 不可逆操作必须用户终审
 - **看板状态以 `hermes kanban` 为事实源**，聊天口头进度须核实后落板

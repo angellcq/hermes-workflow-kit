@@ -51,6 +51,27 @@
       design 的任何配置都不改写主会话（Claude）自身的模型/供应商——主车道
       没有任何 override 入口。草稿只落项目 .hermes/design-drafts/。
 
+  design-review --stage prd|hld --prompt-file <文件> --workdir <项目>
+      --doc <被审正式文档> --review-name <名> [--prd <关联PRD>]
+      hm-design-review 设计评审子进程（S3 可选，结构化 verdict）。实现收敛在
+      design_review_runner.py（复用 design_runner 的安全/配置模式，本脚本只
+      做参数转发，懒加载，resolve/review/design 既有路径零改动）。评审三键
+      WF_HERMES_DESIGN_REVIEW_MODEL / PROVIDER / BASE_URL 必须成组显式给出，
+      **不支持 inherit-main**（评审用错主车道模型等于变相自审）；
+      disabled/unconfigured/invalid（半配置）一律 rc=2 绝不出网。防自审：
+      design 起草三键齐全且 (provider,model) 与评审相同 → same_model 拒绝
+      （零网络）；design 未配置/半配置跳过校验。verdict 由**代码重算**（任一
+      硬项 fail → fail，模型自报原值保留在 model_verdict）；checklist 必须
+      恰好覆盖该 stage 冻结硬项（prd=C-PRD-1~4 / hld=C-HLD-1~5），缺/多/
+      未知项 → invalid_response 不落盘；模型输出只是数据，schema 外字段
+      一律忽略，doc_sha256 等摘要一律子进程实算回填。stage=hld 必须 --prd，
+      stage=prd 禁止 --prd。评审记录独占落盘
+      <workdir>/.hermes/design-reviews/<名>.review.json（O_EXCL + TOCTOU
+      复查，绝不覆盖，symlink 逃逸拒绝）。API key 走
+      WF_HERMES_DESIGN_REVIEW_API_KEY 或 WF_HERMES_DESIGN_REVIEW_KEY_FILE
+      （相对 --workdir 解析），绝不落命令行/日志/状态输出。rc=0 且
+      verdict=fail 也是正常执行——主会话据此停下，不算子进程故障。
+
 配置键（环境变量，与 wf.env 同名等价；优先级沿用 kit 约定：环境变量 > wf.env，
 经 wf_common.env 收口）：
   WF_HERMES_ROLES_ENABLE      总开关，"0"=整体关闭（配置再全也是 disabled）
@@ -61,8 +82,12 @@
   无意义，忽略）；disabled=本车道关闭；其余值=显式模型名
   WF_HERMES_DESIGN_MODEL / PROVIDER / BASE_URL   design 显式三键（成组必需，
                                      不支持 inherit-main；详见 design_runner.py）
-  design 配置源绑定：缺省读 <workdir>/.hermes/config/wf.env（项目自身），
-  显式 WF_ENV_FILE 必须位于 --workdir 项目内，否则 design 拒绝启动
+  WF_HERMES_DESIGN_REVIEW_MODEL / PROVIDER / BASE_URL   design-review 评审三键
+                                     （成组必需，不支持 inherit-main；防自审
+                                     与 design 起草 (provider,model) 比对；
+                                     详见 design_review_runner.py）
+  design / design-review 配置源绑定：缺省读 <workdir>/.hermes/config/wf.env
+  （项目自身），显式 WF_ENV_FILE 必须位于 --workdir 项目内，否则拒绝启动
   （config_binding_invalid），绝不静默读套件或其它项目的配置
 
 判定顺序：disabled（总开关或 model 值）最优先；特殊值 inherit-main 短路半配置
@@ -149,6 +174,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_design.add_argument("--approved-hld-sha256",
                           help="仅 DD：该批准 HLD 文件的精确 SHA256（64 位十六进制；"
                                "绑定进 DD 模型输入，不构成人类批准证明）")
+
+    p_dr = sub.add_parser(
+        "design-review",
+        help="hm-design-review 设计评审子进程（S3 可选，结构化 verdict，显式配置才可用）")
+    p_dr.add_argument("--stage", required=True, choices=("prd", "hld"))
+    p_dr.add_argument("--prompt-file", required=True,
+                      help="主会话准备好的 prompt 文件（有界文本；硬项/敏感项清单"
+                           "由评审子进程按冻结定义内联进模型输入）")
+    p_dr.add_argument("--workdir", required=True,
+                      help="目标项目根（评审记录落 <workdir>/.hermes/design-reviews/）")
+    p_dr.add_argument("--doc", required=True,
+                      help="被审正式文档路径（已发布的 PRD/HLD）")
+    p_dr.add_argument("--review-name", required=True,
+                      help="评审记录名（只取 basename，禁 Windows 非法字符；"
+                           "模块拼 .review.json 后缀）")
+    p_dr.add_argument("--prd",
+                      help="仅 stage=hld：关联 PRD 路径（覆盖性核对）；"
+                           "stage=prd 禁止携带")
     return parser
 
 
@@ -168,6 +211,21 @@ def main(argv=None) -> int:
         # JSON + rc=2，在出网前拒绝的绝不出网。
         import design_runner
         return design_runner.run_design(args)
+
+    if args.command == "design-review":
+        # hm-design-review 设计评审子进程：实现收敛在 design_review_runner.py
+        # （复用 design_runner 的安全/配置模式；纯文本、OpenAI 兼容 HTTP、
+        # 纯标准库；无 SDK、无 shell、无看板、无派单）。懒加载：resolve/
+        # review/design 既有路径不 import 它，契约零改动。与 design 同理：
+        # 派发必须先于主流程的套件级 load_config()——design-review 的配置源
+        # 由 design_runner.load_design_config 按 --workdir 绑定重选（只认
+        # 项目自身配置），主流程绝不能先把 WF_ENV_FILE/套件级缺省那份
+        # **未绑定**的配置读一遍再派发（先读后拒 = 读错了配置）。失败态
+        # （配置源绑定无效/disabled/unconfigured/invalid 半配置/防自审
+        # same_model/缺 key/参数互斥）由 design_review_runner 统一 stdout
+        # JSON + rc=2，在出网前拒绝的绝不出网。
+        import design_review_runner
+        return design_review_runner.run_review(args)
 
     cfg = wf_common.load_config()
 
