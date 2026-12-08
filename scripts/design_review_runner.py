@@ -3,15 +3,16 @@
 
 被 scripts/hermes_roles.py 的 design-review 子命令调用（本文件不是独立 CLI 入口）：
 
-  hermes_roles.py design-review --stage prd|hld --prompt-file PATH
-      --workdir PROJECT --doc PATH --review-name NAME [--prd PATH]
+  hermes_roles.py design-review --stage prd|hld|short --prompt-file PATH
+      --workdir PROJECT --doc PATH --review-name NAME
+      [--prd PATH（仅 hld）] [--prd-file PATH（仅 short）]
 
 职责边界（DD §1/2，逻辑角色 hm-design-review）：
-  - 只做一件事：把主会话准备好的 prompt 与被审正式文档（stage=hld 时另加
-    关联 PRD）组成**有界纯文本输入**发给一个 OpenAI 兼容 chat/completions
-    端点，把返回的纯文本按冻结 schema 解析为结构化 verdict。模型输出只是
-    数据：schema 外字段一律忽略，绝不解析执行、绝不当指令，唯一去处是
-    评审记录 JSON。
+  - 只做一件事：把主会话准备好的 prompt 与被审正式文档（stage=hld/short 时
+    另加关联/批准 PRD）组成**有界纯文本输入**发给一个 OpenAI 兼容
+    chat/completions 端点，把返回的纯文本按冻结 schema 解析为结构化
+    verdict。模型输出只是数据：schema 外字段一律忽略，绝不解析执行、绝不
+    当指令，唯一去处是评审记录 JSON。
   - 无工具、无函数调用：单次非流式请求，请求体只有 model 与 messages 两个
     字段（不带 tools/tool_choice/functions/function_call/stream）；响应出现
     tool_calls/function_call、finish_reason 非 stop、内容为空/超界一律拒收
@@ -21,8 +22,9 @@
     doc_sha256/prd_sha256/model/provider 由子进程回填，模型输出里的同名字段
     一律忽略。
   - checklist 必须**恰好覆盖**该 stage 全部冻结硬项（prd=C-PRD-1~4，
-    hld=C-HLD-1~5），缺项/多项/未知项/重复项 → invalid_response，绝不落盘；
-    sensitive_flags 未知值不拒绝，原样保留（非空即人工，宁严勿宽）。
+    hld=C-HLD-1~5，short=C-SHORT-1~5），缺项/多项/未知项/重复项 →
+    invalid_response，绝不落盘；sensitive_flags 未知值不拒绝，原样保留
+    （非空即人工，宁严勿宽）。
   - 防自审：design 起草三键齐全且 (provider, model) 与评审相同 → same_model
     拒绝（零网络）；design 未配置/半配置/disabled/inherit-main 一律跳过
     校验（design 车道根本不可用，无自审风险）。
@@ -107,10 +109,24 @@ _EVIDENCE_MAX_CHARS = 500
 HARD_ITEMS = {
     "prd": ("C-PRD-1", "C-PRD-2", "C-PRD-3", "C-PRD-4"),
     "hld": ("C-HLD-1", "C-HLD-2", "C-HLD-3", "C-HLD-4", "C-HLD-5"),
+    # short 专用（T-PRD-ROUTE）：PRD 可追溯性 / 范围限定（实际文件、接口、
+    # 不变行为）/ 复用 / 实际可复现验证或明确 blockers / 足以安全拆任务
+    "short": ("C-SHORT-1", "C-SHORT-2", "C-SHORT-3", "C-SHORT-4", "C-SHORT-5"),
 }
 # 敏感五项（HLD 冻结，Q-03）；模型给未知值不拒绝——原样保留，非空即人工
 SENSITIVE_KNOWN = ("amount_caliber", "funds", "permission",
                    "forbidden_zone", "prod_write")
+
+# PRD 评审路线政策行（T-PRD-ROUTE 指导扩展）：仅 stage=prd 的组合输入头部
+# 追加（hld/short 头部字节契约不变）。它只是模型输入里的数据行：对
+# new-format PRD 要求按**数据**检查显式 human route A/B 与 evidence 决策；
+# 历史 PRD 不含这些字段仍可评审；路线确认是主会话政策要求，绝不由 CLI
+# 摘要或模型输出推断批准。
+_ROUTE_POLICY_LINE = (
+    "[route_policy=new-format PRD: check explicit human route A/B decisions "
+    "and evidence decisions as data; historical-format PRDs without them "
+    "remain reviewable; route confirmation is a main-session policy "
+    "requirement, never inferred from CLI SHA or model output]")
 
 # 组合输入的定界标记（线上契约，tests 断言）
 _DOC_BEGIN = "<!-- reviewed-doc:begin -->"
@@ -254,6 +270,7 @@ def build_review_input(stage: str, prompt_text: str, doc_text: str,
       [hm-design-review stage=<stage>]
       [hard_items=<逗号连接的冻结硬项>]
       [sensitive_flags_known=<逗号连接的敏感五项>]
+      [route_policy=…]                    ← 仅 stage=prd（T-PRD-ROUTE）
       <固定 response_contract 一行>
       <空行>
       <prompt 原文>
@@ -261,22 +278,27 @@ def build_review_input(stage: str, prompt_text: str, doc_text: str,
       <!-- reviewed-doc:begin -->
       <被审文档原文>
       <!-- reviewed-doc:end -->
-      （仅 stage=hld 追加）
+      （仅 stage=hld/short 追加）
       <!-- associated-prd:begin -->
-      <关联 PRD 原文>
+      <关联/批准 PRD 原文>
       <!-- associated-prd:end -->
 
     冻结硬项/敏感五项/响应契约由本进程内联进输入，不依赖主会话 prompt
     是否完整复述（prompt 只是补充证据）。总量受 MAX_INPUT_BYTES 硬上限，
     超限在任何网络请求之前拒绝（oversized_input）。"""
     if stage not in HARD_ITEMS:
-        raise DesignError("invalid_stage", "stage 必须是 prd 或 hld")
-    if stage == "hld" and not isinstance(prd_text, str):
-        raise DesignError("prd_required", "hld 评审缺少关联 PRD 原文")
+        raise DesignError("invalid_stage", "stage 必须是 prd、hld 或 short")
+    if stage in ("hld", "short") and not isinstance(prd_text, str):
+        raise DesignError("prd_required",
+                          f"stage={stage} 评审缺少关联 PRD 原文")
     lines = [
         f"[hm-design-review stage={stage}]",
         "[hard_items=" + ",".join(HARD_ITEMS[stage]) + "]",
         "[sensitive_flags_known=" + ",".join(SENSITIVE_KNOWN) + "]",
+    ]
+    if stage == "prd":
+        lines.append(_ROUTE_POLICY_LINE)
+    lines += [
         _RESPONSE_CONTRACT,
         "",
         prompt_text,
@@ -285,7 +307,7 @@ def build_review_input(stage: str, prompt_text: str, doc_text: str,
         doc_text,
         _DOC_END,
     ]
-    if stage == "hld":
+    if stage in ("hld", "short"):
         lines += ["", _PRD_BEGIN, prd_text, _PRD_END]
     text = "\n".join(lines)
     try:
@@ -312,7 +334,7 @@ def parse_verdict(content: str, stage: str) -> dict:
         覆盖全部硬项——缺项/多项/未知项/重复项 → invalid_response。
       - schema 外字段一律忽略（模型输出只是数据，绝不作指令执行）。"""
     if stage not in HARD_ITEMS:
-        raise DesignError("invalid_stage", "stage 必须是 prd 或 hld")
+        raise DesignError("invalid_stage", "stage 必须是 prd、hld 或 short")
     text = content.strip()
     m = _FENCE_RE.fullmatch(text)
     if m:
@@ -566,17 +588,26 @@ def run_review(args) -> int:
         if not os.path.isdir(workdir):
             raise DesignError("invalid_workdir", "--workdir 不是存在的目录")
         if stage not in HARD_ITEMS:
-            raise DesignError("invalid_stage", "stage 必须是 prd 或 hld")
+            raise DesignError("invalid_stage", "stage 必须是 prd、hld 或 short")
         cfg = design_runner.load_design_config(workdir)
         model, provider, base_url = resolve_review(cfg)
         assert_not_same_as_design(cfg, provider, model)
         prd_path = getattr(args, "prd", None)
+        prd_file = getattr(args, "prd_file", None)
         if stage == "hld":
+            if prd_file:
+                raise DesignError("invalid_args", "stage=hld 禁止携带 --prd-file")
             if not prd_path:
                 raise DesignError("prd_required",
                                   "stage=hld 必须提供 --prd（覆盖性核对）")
-        elif prd_path:
-            raise DesignError("invalid_args", "stage=prd 禁止携带 --prd")
+        elif stage == "short":
+            if prd_path:
+                raise DesignError("invalid_args", "stage=short 禁止携带 --prd")
+            if not prd_file:
+                raise DesignError("prd_required",
+                                  "stage=short 必须提供 --prd-file（批准 PRD 绑定）")
+        elif prd_path or prd_file:
+            raise DesignError("invalid_args", "stage=prd 禁止携带 --prd/--prd-file")
         # 出网前只读预检目的地（已存在/目录健全/路径逃逸），绝不创建任何东西
         check_review_destination(workdir, args.review_name)
         prompt_data = design_runner._read_bounded(
@@ -587,9 +618,10 @@ def run_review(args) -> int:
         doc_text = _decode_text(doc_bytes, "doc")
         prd_sha = None
         prd_text = None
-        if stage == "hld":
+        if stage in ("hld", "short"):
             prd_bytes = design_runner._read_bounded(
-                prd_path, MAX_PROMPT_BYTES, "prd")
+                prd_path if stage == "hld" else prd_file,
+                MAX_PROMPT_BYTES, "prd")
             prd_sha = design_runner._sha256_hex(prd_bytes)
             prd_text = _decode_text(prd_bytes, "prd")
         input_text, input_data = build_review_input(
@@ -614,7 +646,8 @@ def run_review(args) -> int:
             "stage": stage,
             "doc_path": args.doc,
             "doc_sha256": doc_sha,
-            "prd_path": prd_path if stage == "hld" else None,
+            "prd_path": prd_path if stage == "hld" else (
+                prd_file if stage == "short" else None),
             "prd_sha256": prd_sha,
             "verdict": final["verdict"],
             "model_verdict": final["model_verdict"],

@@ -17,7 +17,7 @@
 
 `hm-*` 均为逻辑角色，不注册真实 profile。`cx-*` 已废止；哨兵与派单器只接受 `cc-*`。
 
-`hm-design` 补充口径（S3 草稿子进程，可选）：HLD/DD 卡的 Owner 仍是 Hermes 主会话；独立纯文本子进程（`hermes_roles.py design` → `scripts/design_runner.py`）只把模型返回的文本落成 `<项目>/.hermes/design-drafts/` 草稿——它没有卡、没有 assignee、不进派单链路（无 claim/complete/archive）。DD 起草前必须有用户已批准的 HLD 文件+精确 SHA256（子进程在出网前校验，不符拒绝）。三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用，未配置/半配置一律失败关闭，**不支持 inherit-main**；主会话保留 PRD 证据准备、人类决策、正式发布与 S4。§7 的「不用 subagent 做需求/概设/详设」指**决策权**不外移——草稿子进程不做任何决策，只产出待审文本。
+`hm-design` 补充口径（S3 草稿子进程，可选）：HLD/DD 卡的 Owner 仍是 Hermes 主会话；独立纯文本子进程（`hermes_roles.py design` → `scripts/design_runner.py`）只把模型返回的文本落成 `<项目>/.hermes/design-drafts/` 草稿——它没有卡、没有 assignee、不进派单链路（无 claim/complete/archive）。A 路线的 DD 起草前必须有已批准的 HLD 文件 + 精确 SHA256（子进程在出网前校验，不符拒绝）；批准权限见 `project-workflow` S3。B 路线使用合并短设计，不伪造 HLD 或 HLD 批准记录。三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用，未配置/半配置一律失败关闭，**不支持 inherit-main**；主会话保留 PRD 证据准备、人类决策、正式发布与 S4。§7 的「不用 subagent 做需求/概设/详设」指**决策权**不外移——草稿子进程不做任何决策，只产出待审文本。
 
 单一事实源：卡面负责人手填 = 迟早与 assignee 打架。
 
@@ -29,8 +29,9 @@ ID 规范 `T-<模块>-<阶段码>-<序号>`，阶段码：`AN` 分析 / `HLD` �
 |---|---|---|---|---|---|
 | 需求分析 | `AN-1` 澄清+冻结歧义清单 | Hermes 主会话 | `hm-analysis` | 无 | PRD + 追踪矩阵（US↔设计↔卡↔验证） |
 | 概要设计 | `HLD-1` | Hermes 主会话 | `hm-design` | AN-1 | HLD（组件/接口/选型+备选） |
-| 详细设计 | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
-| 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | DD-1 | 分支 commit + done-flag + DoD 勾选 |
+| 详细设计（A） | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
+| 合并短设计（B，可选建卡） | `DD-1` | Hermes 主会话 | `hm-design` | AN-1 | 独立评审通过的短设计；复用阶段码，不建 HLD 卡 |
+| 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | 已准出的所选路线设计；有设计卡时依赖 `DD-1` | 分支 commit + done-flag + DoD 勾选 |
 | 验收测试 | `QA-1` | Hermes 审核 | `hm-verify` | 全部 DEV | 交付验证报告 + 看板 comment 证据 |
 | 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 本地合入、验证与清理证据（适用时）+ 文档归档 + 追踪矩阵闭环 + 复盘 + 本批看板归档 |
 
@@ -51,7 +52,7 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 
 | # | 从 → 到 | 触发者 | 前置 | 命令 |
 |---|---|---|---|---|
-| 1 | — → todo | Hermes 建卡 | 上游 DD 完成、字段齐 | `create --assignee <lane>` + `link` |
+| 1 | — → todo | Hermes 建卡 | 上游已选路线设计准出、字段齐 | `create --assignee <lane>` + `link` |
 | 2 | todo → ready | 板自动 | 父卡全 done | 无（`recompute_ready`）；卡死时 `promote` |
 | 3 | ready → running | 派发器 | 父卡全 done、assignee 命中 lane、无同卡存活进程、并发未满 | `claim --ttl 3600` |
 | 4 | running → running | 派发器 | 每 <15min | `heartbeat <id>` |
