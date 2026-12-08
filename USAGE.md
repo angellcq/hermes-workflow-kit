@@ -130,8 +130,10 @@ V1..V10 逐项验收（仓库自检 / bootstrap 接线 / 10 个 cc- 角色 / 全
 
 ## 七、注意事项
 
-- **hm-design 草稿子进程（可选，默认关闭）**：S3 草稿可由独立纯文本子进程起草（`hermes_roles.py design`）；三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用（不支持 `inherit-main`），未配置/半配置失败关闭。配置源绑定项目自身：缺省读 `<项目>/.hermes/config/wf.env`，从套件源目录跑须显式 `WF_ENV_FILE` 指向项目内该文件（套件/其它项目的配置一律拒绝）。显式启用后 S3 必须经项目自身的 `hermes_roles.py design` 调用，先 HLD、主会话记录用户批准（含摘要）后才跑 DD；调用失败即停下如实上报，**不静默回退主会话自拟**，绝不自动晋升或进 S4；批准 SHA 只绑定文件字节，不构成批准证明。主会话负责 PRD 证据准备与 prompt、人类决策、HLD 批准、正式发布与 S4；子进程只落 `.hermes/design-drafts/` 草稿，无工具/无看板/不改码。
-- **hm-design-review 设计评审子进程（可选，默认关闭）**：PRD→HLD、HLD→DD 两道闸门的独立评审，`hermes_roles.py design-review --stage prd|hld`；三键 `WF_HERMES_DESIGN_REVIEW_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用（不支持 `inherit-main`），未配置/半配置失败关闭。必须与起草模型不同源（防自审，启动前硬校验）。verdict 代码重算（任一硬项 fail → verdict=fail），不采信模型自报。自动推进条件 = verdict=pass 且无 P0/P1 且敏感条目全空，由主会话写 approval 记录并推进，同时发摘要通知、保留撤回通道；不满足时停下等人工批准。调用失败 rc=2 + JSON 错误码，**不得静默回退自审自批**（可显式人工批准并留痕 approved_by=user）。评审记录落 `.hermes/design-reviews/`，独占创建、绝不覆盖。
+- **先查实际环境，再确认 PRD**：主会话查目标仓库、复用点和预定验证环境，把已实测与未验证分开记录；只把需用户决定的业务范围、验收口径、权限或环境集中在 PRD 里确认。每份新 PRD 必须由用户明确选 **A：分别写概要设计（HLD）、详细设计（DD）** 或 **B：只写一份合并的短设计**。没有明确选项就不进入设计；确认后的常规技术返修不再逐项找用户批准。
+- **hm-design 草稿子进程（可选，默认关闭）**：启用后 S3 必须经项目自身的 `hermes_roles.py design`。A 先 `--stage hld`，有 HLD 批准记录后再用 `--stage dd --approved-hld <HLD> --approved-hld-sha256 <SHA256>`；B 用 `--stage short --approved-prd <PRD> --approved-prd-sha256 <SHA256>`。摘要只绑定文件字节，不证明批准。子进程只落 `.hermes/design-drafts/` 草稿，调用失败不静默回退。配置与密钥见 `DEPLOY.md`。
+- **hm-design-review 独立评审**：`hermes_roles.py design-review --stage prd` 审 PRD；A 用 `--stage hld --prd <PRD>`，B 用 `--stage short --prd-file <PRD>`。B 进入拆卡前必须有独立评审；A 未启用评审时保留人工闸门。主会话核对文件精确摘要、结论通过、无 P0/P1、敏感项为空后才可自动批准并留痕。范围内技术问题最多返修复审两轮；敏感项、业务变更和确需用户补齐的条件保持人工闸门。调用失败不回退自审，记录落 `.hermes/design-reviews/`，不覆盖。
+- **开发完成不等于验收通过**：`hm-verify` 独立重跑被验收版本的构建和回归测试；范围内问题回派修复并复验新版本。最后合入、清理仍需单独授权，不自动推送或部署。
 - **模板铁律不变**：先读后写、按节填写、`【】` 占位符清零、`>💡` 指引定稿删除
 - **协商触发**：歧义/冲突/复杂度命中即开会（L2+），L3 不可逆操作必须用户终审
 - **看板状态以 `hermes kanban` 为事实源**，聊天口头进度须核实后落板

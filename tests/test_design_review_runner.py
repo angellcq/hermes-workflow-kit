@@ -47,6 +47,11 @@ exploit 载荷（注入文本是固定无害字符串，只断言它不被执行
   ⑬ 既有路径零改动（T23/40+）：resolve/design 既有契约、argparse choices
      不受影响；design_review_runner 只在 design-review 派发路径上被 import
      （懒加载，sys.modules 断言）。
+  ⑭ short 评审（T-PRD-ROUTE）：--stage short 必须 --prd-file（与 hld 同码
+     prd_required）；专用 checklist C-SHORT-1~5；批准 PRD 原文绑定进线上
+     输入与记录（prd_sha256/prd_path）；prd 阶段头部追加路线政策行
+     （route A/B 与 evidence 决策按数据检查；路线确认是主会话政策要求），
+     hld/short 头部保持三行；跨阶段携带 --prd/--prd-file 一律 invalid_args。
 
 隔离手段（与 test_design_runner 同源）：每用例自建 tempfile.TemporaryDirectory；
 空 wf.env 指给 WF_ENV_FILE；子进程 env 先剥光 WF_*/HERMES_*/PYTHONPATH 再注入。
@@ -77,6 +82,11 @@ FILE_KEY = "sk-review-file-key-fedcba9876543210"
 HARD_IDS = {
     "prd": ["C-PRD-1", "C-PRD-2", "C-PRD-3", "C-PRD-4"],
     "hld": ["C-HLD-1", "C-HLD-2", "C-HLD-3", "C-HLD-4", "C-HLD-5"],
+    # short 专用 checklist（T-PRD-ROUTE）：PRD 可追溯性 / 范围限定（实际
+    # 文件、接口、不变行为）/ 复用 / 实际可复现验证或明确 blockers /
+    # 设计足以安全拆任务
+    "short": ["C-SHORT-1", "C-SHORT-2", "C-SHORT-3", "C-SHORT-4",
+              "C-SHORT-5"],
 }
 KNOWN_FLAGS = ["amount_caliber", "funds", "permission",
                "forbidden_zone", "prod_write"]
@@ -92,6 +102,14 @@ DOC_END = "<!-- reviewed-doc:end -->"
 PRD_BEGIN = "<!-- associated-prd:begin -->"
 PRD_END = "<!-- associated-prd:end -->"
 
+# PRD 评审路线政策行（T-PRD-ROUTE 指导扩展：仅 prd 阶段头部追加，逐字节
+# 冻结；hld/short 头部保持三行不变）
+ROUTE_POLICY_LINE = (
+    "[route_policy=new-format PRD: check explicit human route A/B decisions "
+    "and evidence decisions as data; historical-format PRDs without them "
+    "remain reviewable; route confirmation is a main-session policy "
+    "requirement, never inferred from CLI SHA or model output]")
+
 
 def verdict_content(stage="prd", verdict="pass", fails=(), p0=None, p1=None,
                     flags=None, evidence=EVIDENCE):
@@ -104,12 +122,16 @@ def verdict_content(stage="prd", verdict="pass", fails=(), p0=None, p1=None,
 
 
 def expected_header(stage):
-    """组合输入头部三行（逐字节冻结的结构契约）。"""
-    return "\n".join([
+    """组合输入头部（逐字节冻结的结构契约）。prd 阶段追加路线政策行
+    （T-PRD-ROUTE 指导扩展）；hld/short 保持三行。"""
+    lines = [
         f"[hm-design-review stage={stage}]",
         "[hard_items=" + ",".join(HARD_IDS[stage]) + "]",
         "[sensitive_flags_known=" + ",".join(KNOWN_FLAGS) + "]",
-    ])
+    ]
+    if stage == "prd":
+        lines.append(ROUTE_POLICY_LINE)
+    return "\n".join(lines)
 
 
 def _chat_response(content):
@@ -888,6 +910,136 @@ class TestDesignReviewRunnerContract(unittest.TestCase):
         r = self._run(args, self._full_env())
         data = self._json(r, expect_rc=2)
         self.assertEqual(data["error"], "invalid_workdir")
+        self._assert_no_request()
+
+    # ── short 评审：PRD 追溯专用 checklist 与批准 PRD 绑定 ────────
+
+    def test_43_short_review_success_full_contract(self):
+        prd = self._write("PRD_approved.md", PRD_TEXT)
+        prompt = self._write("prompt.md", PROMPT_TEXT)
+        doc = self._write("draft-short.md", "# short 设计草稿\n")
+        self.server.verdict_content = verdict_content("short", verdict="pass")
+        args = self._review_args(stage="short", name="review-short",
+                                 doc=doc, prompt=prompt)
+        r = self._run(args + ["--prd-file", str(prd)], self._full_env())
+        data = self._json(r)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["role"], "design-review")
+        self.assertEqual(data["stage"], "short")
+        self.assertEqual(data["verdict"], "pass")
+        prd_sha = hashlib.sha256(prd.read_bytes()).hexdigest()
+        record = json.loads(
+            self._review_path("review-short").read_text(encoding="utf-8"))
+        self.assertEqual(record["stage"], "short")
+        self.assertEqual(record["prd_sha256"], prd_sha)
+        self.assertEqual(record["prd_path"], str(prd))
+        self.assertEqual([c["item"] for c in record["checklist"]],
+                         HARD_IDS["short"])
+        reqs = self._requests()
+        self.assertEqual(len(reqs), 1)
+        body = reqs[0]["body"]
+        self.assertEqual(set(body.keys()), {"model", "messages"})
+        content = body["messages"][0]["content"]
+        self.assertTrue(content.startswith(expected_header("short") + "\n"),
+                        content[:200])
+        # 批准 PRD 原文作为关联段绑定进线上输入（定界标记包裹）
+        self.assertIn(
+            PRD_BEGIN + "\n" + prd.read_bytes().decode("utf-8") + "\n" + PRD_END,
+            content)
+        self.assertEqual(reqs[0]["authorization"], "Bearer " + SECRET)
+
+    def test_44_short_requires_prd_file_and_cross_args_rejected(self):
+        # short 缺 --prd-file → prd_required（与 hld 缺 --prd 同码，零请求）
+        r = self._run(self._review_args(stage="short", name="r-s1"),
+                      self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "prd_required")
+        prd = self._write("PRD_ref.md", PRD_TEXT)
+        # short 携带 legacy --prd → invalid_args
+        r = self._run(self._review_args(stage="short", name="r-s2", prd=prd),
+                      self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "invalid_args")
+        # hld 携带 --prd-file → invalid_args
+        r = self._run(self._review_args(stage="hld", name="r-s3")
+                      + ["--prd-file", str(prd)], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "invalid_args")
+        # prd 携带 --prd-file → invalid_args
+        r = self._run(self._review_args(stage="prd", name="r-s4")
+                      + ["--prd-file", str(prd)], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "invalid_args")
+        self._assert_no_request()
+        for name in ("r-s1", "r-s2", "r-s3", "r-s4"):
+            self._assert_no_review(name)
+
+    def test_45_short_checklist_coverage_enforced(self):
+        def mutate(fn):
+            obj = json.loads(verdict_content("short"))
+            fn(obj)
+            return json.dumps(obj, ensure_ascii=False)
+
+        cases = {
+            "missing": mutate(lambda o: o["checklist"].pop()),
+            "dup": mutate(lambda o: o["checklist"].append(
+                dict(o["checklist"][0]))),
+            "unknown": mutate(lambda o: o["checklist"].append(
+                {"item": "C-SHORT-99", "result": "pass", "evidence": "x"})),
+        }
+        prd = self._write("PRD_ref.md", PRD_TEXT)
+        for label, content in cases.items():
+            before = len(self._requests())
+            self.server.verdict_content = content
+            args = self._review_args(stage="short", name="r-c")
+            r = self._run(args + ["--prd-file", str(prd)], self._full_env())
+            data = self._json(r, expect_rc=2)
+            self.assertEqual(data["error"], "invalid_response",
+                             f"{label}: 期望 invalid_response，实际 {data['error']}")
+            self.assertEqual(len(self._requests()), before + 1,
+                             "本次调用应恰好一次请求（无重试）")
+            self._assert_no_review("r-c")
+        self.server.verdict_content = verdict_content("prd")
+
+    def test_46_short_recompute_overrides_lying_model(self):
+        # 模型自报 pass 但 short 硬项含 fail → 代码重算 fail；model_verdict 保留
+        prd = self._write("PRD_ref.md", PRD_TEXT)
+        self.server.verdict_content = verdict_content("short", verdict="pass",
+                                                      fails=("C-SHORT-2",))
+        args = self._review_args(stage="short", name="r-rc")
+        r = self._run(args + ["--prd-file", str(prd)], self._full_env())
+        data = self._json(r)  # rc=0：verdict=fail 也是正常执行
+        self.assertEqual(data["verdict"], "fail")
+        self.assertEqual(data["model_verdict"], "pass")
+        record = json.loads(
+            self._review_path("r-rc").read_text(encoding="utf-8"))
+        self.assertEqual(record["verdict"], "fail")
+        self.assertEqual(record["model_verdict"], "pass")
+
+    def test_47_route_policy_line_prd_only(self):
+        # PRD 评审指导扩展：prd 阶段组合输入头部追加路线政策行；hld 头部
+        # 三行字节契约不变（不得携带该行）
+        r = self._run(self._review_args(), self._full_env())
+        data = self._json(r)
+        content = self._requests()[0]["body"]["messages"][0]["content"]
+        self.assertIn("\n" + ROUTE_POLICY_LINE + "\n", content)
+        prd = self._write("PRD_ref.md", PRD_TEXT)
+        doc = self._write("HLD_doc.md", "# HLD 文档\n")
+        self.server.verdict_content = verdict_content("hld", verdict="pass")
+        r = self._run(self._review_args(stage="hld", name="r-rp", doc=doc,
+                                        prd=prd), self._full_env())
+        data = self._json(r)
+        content = self._requests()[-1]["body"]["messages"][0]["content"]
+        self.assertNotIn(ROUTE_POLICY_LINE, content, "hld 头部契约不得变化")
+        self.server.verdict_content = verdict_content("prd")
+
+    def test_48_short_stage_argparse_dispatch_unconfigured(self):
+        # argparse choices 接受 short 且派发先于套件级配置读取：未配置环境
+        # 得到 runner 级 unconfigured rc=2（argparse 拒绝会是空 stdout）
+        r = self._run(self._review_args(stage="short", name="r-u"),
+                      self._env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "unconfigured")
         self._assert_no_request()
 
 

@@ -3,8 +3,10 @@
 
 被 scripts/hermes_roles.py 的 design 子命令调用（本文件不是独立 CLI 入口）：
 
-  hermes_roles.py design --stage hld|dd --prompt-file PATH --workdir PROJECT
-      --draft-name NAME [--approved-hld PATH --approved-hld-sha256 HEX]
+  hermes_roles.py design --stage hld|dd|short --prompt-file PATH
+      --workdir PROJECT --draft-name NAME
+      [--approved-hld PATH --approved-hld-sha256 HEX]
+      [--approved-prd PATH --approved-prd-sha256 HEX]
 
 职责边界（制度层 §6.8，hm-design 只是逻辑角色）：
   - 只做一件事：把主会话准备好的 prompt 与（DD 时）已批准 HLD 组成**有界纯
@@ -25,6 +27,13 @@ DD 模型输入绑定（build_model_input，确定性组合形态）：
   input_sha256 是这份组合输入的精确 SHA256——状态输出绑定的是线上真实
   输入，不是仅 prompt。组合总量受 MAX_INPUT_BYTES 硬上限，超限在任何网络
   请求之前拒绝。
+
+short 路线（PRD 直达设计）与 DD 同构：--approved-prd + --approved-prd-sha256
+  两参数必须齐全且摘要逐位相符（出网前拒绝）；通过摘要校验的 PRD 字节解码
+  为 UTF-8 的原文作为**独立非信数据段**（approved-prd 定界标记包裹）进入
+  short 模型输入，approval_sha256 绑定进命令结果。跨阶段携带批准参数
+  （hld/dd 带 --approved-prd*、short 带 --approved-hld*）一律出网前拒绝。
+  摘要只做字节级绑定/完整性，不构成「人类已批准」的证据。
 
 批准语义的边界（重要限制，文档化）：
   调用方（主会话）是受信主体。approval_sha256 只证明「主会话声明已批准的
@@ -108,6 +117,9 @@ TIMEOUT_RANGE = (5, 600)
 # DD 输入里 HLD 段的定界标记（组合形态是线上契约，tests 逐字节镜像断言）
 _HLD_BEGIN = "<!-- approved-hld:begin -->"
 _HLD_END = "<!-- approved-hld:end -->"
+# short 输入里批准 PRD 段的定界标记（独立非信数据段；同样逐字节镜像断言）
+_PRD_BEGIN = "<!-- approved-prd:begin -->"
+_PRD_END = "<!-- approved-prd:end -->"
 
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 # Windows 文件名非法字符（草稿名额外拒绝；分隔符单独判）
@@ -406,25 +418,35 @@ def build_model_input(stage: str, prompt_text: str,
     形态（逐字节线上契约）：
       [hm-design stage=<stage>]
       [approved_hld_sha256=<digest>]      ← 仅 DD
+      [approved_prd_sha256=<digest>]      ← 仅 short
       <空行>
       <prompt 原文>
       <!-- approved-hld:begin -->         ← 仅 DD
       <已通过摘要校验的 HLD 字节解码为 UTF-8 的原文>
       <!-- approved-hld:end -->
+      <!-- approved-prd:begin -->         ← 仅 short
+      <已通过摘要校验的 PRD 字节解码为 UTF-8 的原文>
+      <!-- approved-prd:end -->
 
     摘要绑定的字节就是发给模型的字节：input_sha256 对这份组合输入负责。
     总量受 MAX_INPUT_BYTES 硬上限，超限在任何网络请求之前拒绝。"""
-    if stage not in ("hld", "dd"):
-        raise DesignError("invalid_stage", "stage 必须是 hld 或 dd")
+    if stage not in ("hld", "dd", "short"):
+        raise DesignError("invalid_stage", "stage 必须是 hld、dd 或 short")
     lines = [f"[hm-design stage={stage}]"]
     if stage == "dd":
         if not approval_digest or not isinstance(approved_text, str):
             raise DesignError("approved_hld_required", "DD 输入缺少批准 HLD 绑定")
         lines.append(f"[approved_hld_sha256={approval_digest}]")
+    elif stage == "short":
+        if not approval_digest or not isinstance(approved_text, str):
+            raise DesignError("approved_prd_required", "short 输入缺少批准 PRD 绑定")
+        lines.append(f"[approved_prd_sha256={approval_digest}]")
     lines.append("")
     lines.append(prompt_text)
     if stage == "dd":
         lines += ["", _HLD_BEGIN, approved_text, _HLD_END]
+    elif stage == "short":
+        lines += ["", _PRD_BEGIN, approved_text, _PRD_END]
     text = "\n".join(lines)
     try:
         data = text.encode("utf-8")
@@ -577,11 +599,12 @@ def publish_draft(workdir: str, name: str, content: str) -> str:
 # ── 批准 HLD 校验（DD 闸门，全部在任何网络请求之前）─────────────
 
 def verify_approved_hld(stage: str, approved_path, approved_sha):
-    """HLD 阶段禁止携带批准参数；DD 阶段两参数必须齐全且摘要逐位相符。
+    """HLD 阶段禁止携带批准参数；DD 阶段两参数必须齐全且摘要逐位相符；
+    short 阶段禁止携带批准 HLD 参数（short 的批准绑定走 verify_approved_prd）。
 
     摘要校验针对**精确字节**；通过后同一份字节严格解码为 UTF-8 供 DD 输入
     绑定（decode 失败视为 invalid——摘要相符但不可解码照样拒绝）。
-    返回 (批准摘要, 批准 HLD 全文)；HLD 阶段返回 (None, None)。
+    返回 (批准摘要, 批准 HLD 全文)；HLD/short 阶段返回 (None, None)。
     注意：返回值只用于字节级绑定，不构成「人类已批准」的证据（见模块
     docstring 的批准语义边界）。"""
     if stage == "hld":
@@ -589,8 +612,13 @@ def verify_approved_hld(stage: str, approved_path, approved_sha):
             raise DesignError("hld_rejects_approved_args",
                               "HLD 阶段不得携带 --approved-hld/--approved-hld-sha256")
         return None, None
+    if stage == "short":
+        if approved_path or approved_sha:
+            raise DesignError("short_rejects_approved_hld_args",
+                              "short 阶段不得携带 --approved-hld/--approved-hld-sha256")
+        return None, None
     if stage != "dd":
-        raise DesignError("invalid_stage", "stage 必须是 hld 或 dd")
+        raise DesignError("invalid_stage", "stage 必须是 hld、dd 或 short")
     if not approved_path:
         raise DesignError("approved_hld_required", "DD 阶段必须提供 --approved-hld")
     if not approved_sha:
@@ -610,6 +638,49 @@ def verify_approved_hld(stage: str, approved_path, approved_sha):
     return digest, text
 
 
+def verify_approved_prd(stage: str, approved_path, approved_sha):
+    """short 阶段批准 PRD 闸门（与 verify_approved_hld 同构）；hld/dd 阶段
+    携带批准 PRD 参数一律拒绝（跨阶段互斥，出网前）。
+
+    short 阶段两参数必须齐全：缺文件 → approved_prd_required；缺摘要 →
+    approved_prd_sha_required；非 64 位十六进制 → approved_prd_sha_invalid；
+    摘要逐位不符 → approved_prd_sha_mismatch；不可解码 →
+    approved_prd_invalid_utf8。复用 _read_bounded 有界精确字节读取
+    （approved_prd_* 错误码前缀）。返回 (批准摘要, 批准 PRD 全文)；
+    hld/dd 阶段未携带参数返回 (None, None)。摘要只做字节级绑定/完整性，
+    不构成「人类已批准」的证据。"""
+    if stage == "hld":
+        if approved_path or approved_sha:
+            raise DesignError("hld_rejects_approved_prd_args",
+                              "HLD 阶段不得携带 --approved-prd/--approved-prd-sha256")
+        return None, None
+    if stage == "dd":
+        if approved_path or approved_sha:
+            raise DesignError("dd_rejects_approved_prd_args",
+                              "DD 阶段不得携带 --approved-prd/--approved-prd-sha256")
+        return None, None
+    if stage != "short":
+        raise DesignError("invalid_stage", "stage 必须是 hld、dd 或 short")
+    if not approved_path:
+        raise DesignError("approved_prd_required", "short 阶段必须提供 --approved-prd")
+    if not approved_sha:
+        raise DesignError("approved_prd_sha_required",
+                          "short 阶段必须提供 --approved-prd-sha256")
+    if not _HEX64_RE.fullmatch(approved_sha):
+        raise DesignError("approved_prd_sha_invalid", "SHA256 必须是 64 位十六进制")
+    data = _read_bounded(approved_path, MAX_APPROVED_BYTES, "approved_prd")
+    digest = _sha256_hex(data)
+    if digest != approved_sha.lower():
+        raise DesignError("approved_prd_sha_mismatch",
+                          f"批准 PRD 摘要不符（实际 sha256={digest[:12]}…）")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise DesignError("approved_prd_invalid_utf8",
+                          "批准 PRD 摘要相符但字节不是合法 UTF-8")
+    return digest, text
+
+
 # ── 主流程 ───────────────────────────────────────────────────────
 
 def run_design(args) -> int:
@@ -619,7 +690,8 @@ def run_design(args) -> int:
     IO/编码/URL 异常）：stdout 一行 JSON 错误状态 + rc=2，在出网前拒绝的
     绝不出网。出网前顺序：workdir 存在 → 项目配置源选择（design 只认
     <workdir>/.hermes/config/wf.env 或项目内的显式 WF_ENV_FILE）→ 三键
-    解析 → DD 批准闸门（精确字节摘要 + UTF-8 解码）→ 草稿名 → prompt
+    解析 → DD 批准闸门（精确字节摘要 + UTF-8 解码）→ short 批准 PRD 闸门
+    （跨阶段互斥；short 摘要逐位相符才放行）→ 草稿名 → prompt
     读取解码 → 组合模型输入（有界）→ key → 端点 → 目的地只读预检 → 出网。
     落盘时 publish 阶段逐项重查。"""
     stage = args.stage
@@ -630,8 +702,16 @@ def run_design(args) -> int:
         cfg = load_design_config(workdir)
         model, provider, base_url = resolve_design(cfg)
         _log(f"[design_runner] 角色配置: model={model} provider={provider}")
+        # 跨阶段批准参数互斥先判（出网前）：hld/dd 携带批准 PRD 参数一律
+        # 拒绝——必须在 DD 的 approved_hld_required 闸门之前，否则跨阶段
+        # 违规会被「缺批准 HLD」错误掩盖，定位不到真正违规的参数
+        if stage in ("hld", "dd") and (args.approved_prd or args.approved_prd_sha256):
+            raise DesignError(f"{stage}_rejects_approved_prd_args",
+                              f"{stage} 阶段不得携带 --approved-prd/--approved-prd-sha256")
         approved_digest, approved_text = verify_approved_hld(
             stage, args.approved_hld, args.approved_hld_sha256)
+        prd_digest, prd_text = verify_approved_prd(
+            stage, args.approved_prd, args.approved_prd_sha256)
         validate_draft_name(args.draft_name)
         prompt_data = _read_bounded(args.prompt_file, MAX_PROMPT_BYTES, "prompt_file")
         try:
@@ -640,8 +720,14 @@ def run_design(args) -> int:
             raise DesignError("prompt_file_invalid", "prompt 文件不是 UTF-8 文本")
         if not prompt_text.strip():
             raise DesignError("prompt_file_empty", "prompt 文件为空")
+        if stage == "dd":
+            bind_text, bind_digest = approved_text, approved_digest
+        elif stage == "short":
+            bind_text, bind_digest = prd_text, prd_digest
+        else:
+            bind_text, bind_digest = None, None
         input_text, input_data = build_model_input(
-            stage, prompt_text, approved_text, approved_digest)
+            stage, prompt_text, bind_text, bind_digest)
         input_sha = _sha256_hex(input_data)
         api_key = load_api_key(workdir, cfg)
         url, direct = validate_endpoint(base_url)
@@ -665,6 +751,8 @@ def run_design(args) -> int:
         _log(f"[design_runner] 拒绝: internal_error — {type(e).__name__}")
         return RC_FAIL
     output_sha = _sha256_hex(content.encode("utf-8"))
+    approval_out = approved_digest if stage == "dd" else (
+        prd_digest if stage == "short" else None)
     _emit_ok(stage, model, provider, draft_rel, input_sha, output_sha,
-             approved_digest)
+             approval_out)
     return 0

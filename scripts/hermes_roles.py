@@ -27,8 +27,9 @@
       不碰 hermes。API key（HERMES_API_KEY 等）绝不落命令行——hermes 从
       环境变量自取密钥。
 
-  design --stage hld|dd --prompt-file <文件> --workdir <项目> --draft-name <名字>
-      [--approved-hld <文件> --approved-hld-sha256 <HEX>]
+  design --stage hld|dd|short --prompt-file <文件> --workdir <项目>
+      --draft-name <名字> [--approved-hld <文件> --approved-hld-sha256 <HEX>]
+      [--approved-prd <文件> --approved-prd-sha256 <HEX>]
       hm-design 设计草稿子进程（S3 可选，纯文本）。实现收敛在 design_runner.py，
       本脚本只做参数转发（懒加载，resolve/review 既有路径零改动）。配置三键
       WF_HERMES_DESIGN_MODEL / WF_HERMES_DESIGN_PROVIDER / WF_HERMES_DESIGN_BASE_URL
@@ -48,11 +49,18 @@
       design 只认项目自身配置——缺省读 <workdir>/.hermes/config/wf.env；
       显式 WF_ENV_FILE 必须位于 --workdir 项目内（套件安装树或其它项目
       一律 config_binding_invalid 拒绝启动），绝不静默读错项目的配置。
+      short 阶段（T-PRD-ROUTE）：必须提供 --approved-prd + --approved-prd-sha256
+      （与 DD 批准闸门同构，摘要逐位不符在任何网络请求之前拒绝）；批准 PRD
+      精确内容作为独立非信数据段绑定进 short 模型输入，approval_sha256 绑定
+      进命令结果；short 输出仍只是草稿。跨阶段携带批准参数一律拒绝
+      （hld/dd 禁 --approved-prd*，short 禁 --approved-hld*）。摘要不构成
+      批准权威——路线确认是主会话政策要求。
       design 的任何配置都不改写主会话（Claude）自身的模型/供应商——主车道
       没有任何 override 入口。草稿只落项目 .hermes/design-drafts/。
 
-  design-review --stage prd|hld --prompt-file <文件> --workdir <项目>
-      --doc <被审正式文档> --review-name <名> [--prd <关联PRD>]
+  design-review --stage prd|hld|short --prompt-file <文件> --workdir <项目>
+      --doc <被审正式文档> --review-name <名>
+      [--prd <关联PRD>（仅 hld）] [--prd-file <批准PRD>（仅 short）]
       hm-design-review 设计评审子进程（S3 可选，结构化 verdict）。实现收敛在
       design_review_runner.py（复用 design_runner 的安全/配置模式，本脚本只
       做参数转发，懒加载，resolve/review/design 既有路径零改动）。评审三键
@@ -62,10 +70,16 @@
       design 起草三键齐全且 (provider,model) 与评审相同 → same_model 拒绝
       （零网络）；design 未配置/半配置跳过校验。verdict 由**代码重算**（任一
       硬项 fail → fail，模型自报原值保留在 model_verdict）；checklist 必须
-      恰好覆盖该 stage 冻结硬项（prd=C-PRD-1~4 / hld=C-HLD-1~5），缺/多/
+      恰好覆盖该 stage 冻结硬项（prd=C-PRD-1~4 / hld=C-HLD-1~5 /
+      short=C-SHORT-1~5），缺/多/
       未知项 → invalid_response 不落盘；模型输出只是数据，schema 外字段
       一律忽略，doc_sha256 等摘要一律子进程实算回填。stage=hld 必须 --prd，
-      stage=prd 禁止 --prd。评审记录独占落盘
+      stage=prd 禁止 --prd；stage=short 必须 --prd-file（批准 PRD 绑定，
+      与 hld 同码 prd_required），hld/prd 禁止 --prd-file。PRD 评审指导：
+      组合输入头部对 stage=prd 追加路线政策行——对 new-format PRD 按数据
+      检查显式 human route A/B 与 evidence 决策，历史格式 PRD 照常可评审；
+      路线确认是主会话政策要求，不由 CLI SHA 或模型输出推断。评审记录
+      独占落盘
       <workdir>/.hermes/design-reviews/<名>.review.json（O_EXCL + TOCTOU
       复查，绝不覆盖，symlink 逃逸拒绝）。API key 走
       WF_HERMES_DESIGN_REVIEW_API_KEY 或 WF_HERMES_DESIGN_REVIEW_KEY_FILE
@@ -162,7 +176,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_design = sub.add_parser(
         "design", help="hm-design 设计草稿子进程（S3 可选，纯文本，显式配置才可用）")
-    p_design.add_argument("--stage", required=True, choices=("hld", "dd"))
+    p_design.add_argument("--stage", required=True, choices=("hld", "dd", "short"))
     p_design.add_argument("--prompt-file", required=True,
                           help="主会话准备好的 prompt 文件（有界文本，来源证据由主会话内联）")
     p_design.add_argument("--workdir", required=True,
@@ -174,11 +188,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_design.add_argument("--approved-hld-sha256",
                           help="仅 DD：该批准 HLD 文件的精确 SHA256（64 位十六进制；"
                                "绑定进 DD 模型输入，不构成人类批准证明）")
+    p_design.add_argument("--approved-prd",
+                          help="仅 short：主会话声明已批准的 PRD 文件路径")
+    p_design.add_argument("--approved-prd-sha256",
+                          help="仅 short：该批准 PRD 文件的精确 SHA256（64 位十六进制；"
+                               "绑定进 short 模型输入，不构成人类批准证明）")
 
     p_dr = sub.add_parser(
         "design-review",
         help="hm-design-review 设计评审子进程（S3 可选，结构化 verdict，显式配置才可用）")
-    p_dr.add_argument("--stage", required=True, choices=("prd", "hld"))
+    p_dr.add_argument("--stage", required=True, choices=("prd", "hld", "short"))
     p_dr.add_argument("--prompt-file", required=True,
                       help="主会话准备好的 prompt 文件（有界文本；硬项/敏感项清单"
                            "由评审子进程按冻结定义内联进模型输入）")
@@ -191,7 +210,10 @@ def _build_parser() -> argparse.ArgumentParser:
                            "模块拼 .review.json 后缀）")
     p_dr.add_argument("--prd",
                       help="仅 stage=hld：关联 PRD 路径（覆盖性核对）；"
-                           "stage=prd 禁止携带")
+                           "stage=prd/short 禁止携带")
+    p_dr.add_argument("--prd-file",
+                      help="仅 stage=short：批准 PRD 路径（绑定进 short 评审输入"
+                           "与记录）；hld/prd 禁止携带")
     return parser
 
 

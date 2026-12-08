@@ -56,6 +56,10 @@ exploit 载荷（坏响应用固定无害字节）。
      - 端点非法（非回环 http / 非 http(s) scheme / userinfo / query /
        fragment / 缺主机名）出网前拒绝；超时配置非法拒绝；workdir 不存在拒绝
      - publish_draft 写失败不留半截草稿（进程内直测）
+  ⑨ short 路线（T-PRD-ROUTE）：--stage short 必须携带 --approved-prd +
+     --approved-prd-sha256（摘要逐位相符才放行，出网前拒绝）；组合输入绑
+     定批准 PRD 摘要行 + 定界标记包裹的 PRD 原文（独立非信数据段）；
+     approval_sha256 绑定进 stdout；跨阶段携带批准参数一律拒绝。
 
 隔离手段（与 test_hermes_roles 同源）：每用例自建 tempfile.TemporaryDirectory；
 空 wf.env 指给 WF_ENV_FILE；子进程 env 先剥光 WF_*/HERMES_*/PYTHONPATH 再注入。
@@ -95,11 +99,16 @@ def compose_model_input(stage, prompt_text, approved_text="", approval_digest=""
     lines = [f"[hm-design stage={stage}]"]
     if stage == "dd":
         lines.append(f"[approved_hld_sha256={approval_digest}]")
+    elif stage == "short":
+        lines.append(f"[approved_prd_sha256={approval_digest}]")
     lines.append("")
     lines.append(prompt_text)
     if stage == "dd":
         lines += ["", "<!-- approved-hld:begin -->", approved_text,
                   "<!-- approved-hld:end -->"]
+    elif stage == "short":
+        lines += ["", "<!-- approved-prd:begin -->", approved_text,
+                  "<!-- approved-prd:end -->"]
     return "\n".join(lines)
 
 
@@ -823,6 +832,122 @@ class TestDesignRunnerContract(unittest.TestCase):
                            errors="replace", timeout=60)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "", "argparse 拒绝时 stdout 应为空")
+
+    # ── short 路线：批准 PRD 闸门、组合输入绑定、跨阶段互斥 ───────
+
+    def test_40_short_success_with_approved_prd(self):
+        prd_text = "# 已批准的 PRD\n\n- 需求 R1\n- 路线 A\n"
+        approved = self.tmp / "PRD_approved.md"
+        approved.write_text(prd_text, encoding="utf-8")
+        # 摘要与模型输入绑定的是磁盘**原始字节**（Windows \r\n 保真，同 DD）
+        prd_raw = approved.read_bytes().decode("utf-8")
+        sha = hashlib.sha256(approved.read_bytes()).hexdigest()
+        prompt = self._write_prompt()
+        args = self._design_args(stage="short", draft="draft-short.md",
+                                 prompt=prompt)
+        r = self._run(args + ["--approved-prd", str(approved),
+                              "--approved-prd-sha256", sha.upper()],
+                      self._full_env())
+        data = self._json(r)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["role"], "design")
+        self.assertEqual(data["stage"], "short")
+        self.assertEqual(data["approval_sha256"], sha.lower())
+        self.assertEqual(self._draft_path("draft-short.md").read_text(
+            encoding="utf-8"), CONTENT)
+        reqs = self._requests()
+        self.assertEqual(len(reqs), 1)
+        body = reqs[0]["body"]
+        self.assertEqual(set(body.keys()), {"model", "messages"})
+        # short 模型输入绑定：批准 PRD 摘要行 + 通过摘要校验的 PRD 字节解码
+        # 出的原文（独立非信数据段，定界标记包裹）
+        expected_input = compose_model_input(
+            "short", prompt.read_bytes().decode("utf-8"), prd_raw, sha.lower())
+        self.assertEqual(body["messages"],
+                         [{"role": "user", "content": expected_input}])
+        self.assertEqual(
+            data["input_sha256"],
+            hashlib.sha256(expected_input.encode("utf-8")).hexdigest())
+        self.assertIn(f"[approved_prd_sha256={sha.lower()}]", expected_input)
+        self.assertIn("<!-- approved-prd:begin -->\n" + prd_raw
+                      + "\n<!-- approved-prd:end -->", expected_input)
+
+    def test_41_short_missing_approved_args_refused(self):
+        # 两者都缺
+        r = self._run(self._design_args(stage="short", draft="draft-short.md"),
+                      self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "approved_prd_required")
+        # 只给文件不给摘要
+        approved = self.tmp / "PRD_approved.md"
+        approved.write_text("x", encoding="utf-8")
+        r = self._run(self._design_args(stage="short", draft="draft-short.md")
+                      + ["--approved-prd", str(approved)], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "approved_prd_sha_required")
+        # 只给摘要不给文件
+        r = self._run(self._design_args(stage="short", draft="draft-short.md")
+                      + ["--approved-prd-sha256", "a" * 64], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "approved_prd_required")
+        self._assert_no_request()
+        self._assert_no_draft("draft-short.md")
+
+    def test_42_short_bad_sha_refused_before_network(self):
+        approved = self.tmp / "PRD_approved.md"
+        approved.write_text("# 已批准的 PRD\n", encoding="utf-8")
+        # 摘要逐位不符
+        r = self._run(self._design_args(stage="short", draft="draft-short.md")
+                      + ["--approved-prd", str(approved),
+                         "--approved-prd-sha256", "0" * 64], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "approved_prd_sha_mismatch")
+        # 非 64 位十六进制
+        r = self._run(self._design_args(stage="short", draft="draft-short.md")
+                      + ["--approved-prd", str(approved),
+                         "--approved-prd-sha256", "zz"], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "approved_prd_sha_invalid")
+        self._assert_no_request()
+        self._assert_no_draft("draft-short.md")
+
+    def test_43_cross_stage_approval_args_rejected(self):
+        # 跨阶段携带批准参数一律拒绝（出网前，零请求）
+        prd = self.tmp / "PRD_approved.md"
+        prd.write_text("x", encoding="utf-8")
+        hld = self.tmp / "HLD_approved.md"
+        hld.write_text("x", encoding="utf-8")
+        sha = "a" * 64
+        # hld 携带批准 PRD 参数
+        r = self._run(self._design_args(stage="hld")
+                      + ["--approved-prd", str(prd),
+                         "--approved-prd-sha256", sha], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "hld_rejects_approved_prd_args")
+        # dd 携带批准 PRD 参数
+        r = self._run(self._design_args(stage="dd")
+                      + ["--approved-prd", str(prd),
+                         "--approved-prd-sha256", sha], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "dd_rejects_approved_prd_args")
+        # short 携带批准 HLD 参数
+        r = self._run(self._design_args(stage="short", draft="draft-short.md")
+                      + ["--approved-hld", str(hld),
+                         "--approved-hld-sha256", sha], self._full_env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "short_rejects_approved_hld_args")
+        self._assert_no_request()
+        self._assert_no_draft()
+        self._assert_no_draft("draft-short.md")
+
+    def test_44_short_stage_argparse_dispatch_unconfigured(self):
+        # argparse choices 接受 short 且派发先于套件级配置读取：未配置环境
+        # 得到 runner 级 unconfigured rc=2（argparse 拒绝会是空 stdout）
+        r = self._run(self._design_args(stage="short", draft="draft-short.md"),
+                      self._env())
+        data = self._json(r, expect_rc=2)
+        self.assertEqual(data["error"], "unconfigured")
+        self._assert_no_request()
 
 
 class TestPublishDraftWriteSafety(unittest.TestCase):

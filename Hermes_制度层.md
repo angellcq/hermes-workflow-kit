@@ -59,9 +59,9 @@
 | 阶段 | 准入条件 | 准出条件 |
 |------|---------|---------|
 | S1 需求澄清 | 收到原始需求输入 | 歧义清单为空，或已触发协商会议并形成决议；澄清问题一次性列出，≤2 轮 |
-| S2 PRD 编写 | 澄清完成 | 追踪矩阵建立（US 编号 ↔ 设计 ↔ 任务卡 ↔ 验证项），每条需求可验证；项目显式启用 `hm-design-review` 时，S2 准出须经自动评审闸门（见 §二·3 设计评审闸门）：verdict=pass 且无 P0/P1 且敏感条目全空 → 自动审批进 S3；否则停下等人工批准 |
-| S3 设计 | PRD 评审通过（自动或人工） | 每条设计条目回溯到需求编号，接口冻结；架构选型附理由与备选，**且新增能力/依赖前先给复用结论**（§7.4）；项目显式启用 `hm-design-review` 时，HLD→DD 须经同一套自动评审闸门（verdict=pass 且无 P0/P1 且敏感条目全空 → 自动审批，否则停下等人工）；SHA 只绑定文件字节，不构成批准证明 |
-| S4 任务拆解 | DD 完成 | 每张任务卡含验收标准、依赖、files_scope；单卡 ≤4 小时 |
+| S2 PRD 编写 | 澄清完成 | 实查仓库和目标验证环境，明确实测与未验证项；每条需求可验证且可追溯；用户集中确认业务决策并明确选 **A 现行 HLD→DD** 或 **B 合并短设计**；PRD 通过对应评审闸门（见 §6.8）。独立评审不能代选路线，未确认不进 S3 |
+| S3 设计 | 已确认并审批通过的 PRD | A 完成独立 HLD 和 DD；B 完成一份经独立评审的短设计；两路均回溯需求、冻结受影响接口、明确验证和未改行为，新增能力/依赖先给复用结论（§7.4） |
+| S4 任务拆解 | 已选路线设计准出 | 每张任务卡含验收标准、依赖、files_scope；单卡 ≤4 小时 |
 | S5 开发跟踪 | 任务已派发 | 全部任务 DONE，偏差均已上报处理 |
 | S6 最终验证 | 开发完成 | 验证报告零未决阻塞项，追踪矩阵闭环 |
 | S7 归档交付 | S6 独立验证通过 | 代码已合回开工时登记的本地目标分支并验证；本批临时 worktree / 分支已安全清理；交付清单齐套，本批看板卡已归档 |
@@ -70,7 +70,7 @@
 
 ## 二、任务拆解与派发规则
 
-**拆解五原则**：可验收（可判定的完成标准）、低耦合（按模块/文件边界切分）、单事务（单卡 ≤4 小时，一次会话可完成）、显式依赖（DAG 建模，禁止循环与隐式依赖）、有回溯（任务卡 ↔ DD ↔ HLD ↔ PRD 编号串联）。
+**拆解五原则**：可验收（可判定的完成标准）、低耦合（按模块/文件边界切分）、单事务（单卡 ≤4 小时，一次会话可完成）、显式依赖（DAG 建模，禁止循环与隐式依赖）、有回溯（任务卡 ↔ 已选路线设计 ↔ PRD 编号串联）。
 
 **可失败验证（有测试设施的项目默认开启）**：任务卡的完成标准里至少一条必须是"一条先写的、能失败的测试"（TDD RED→GREEN），验收以独立重跑为准。老项目无测试设施时不硬套——降级为"可复现的验证命令"（编译通过 / 库上只读实测 SQL / 反射窗体核验），并在任务卡里写明降级理由。
 
@@ -263,14 +263,14 @@ python .hermes/scripts/pipeline.py \
 | 主会话 | 用户当前 Hermes 会话 | S1～S4：澄清、PRD/HLD/DD、任务拆解 | 不持续巡检，不作 QA 结论，不写代码 |
 | 进度跟踪 | 独立 cron Agent，逻辑键 `hm-progress` | S5 四项规定动作：看板状态（只 read/report/comment）、门聚合、阻塞归属与升级、证据留痕 | 不做生命周期流转，不重复派单，不代替审核 |
 | 审核 | 独立 `hermes chat` 子进程，逻辑键 `hm-verify/hm-delivery` | S6 独立验收；S7 按授权做本地合入、验证、清理和归档 | 不修代码，不采信 Claude 自报，不自动提交、推送或部署 |
-| 设计草稿（可选） | 独立纯文本子进程，逻辑键 `hm-design`（实现 `scripts/design_runner.py`，经 `hermes_roles.py design` 调用） | S3：按主会话给定的 prompt（来源证据由主会话内联）产出 HLD/DD 草稿到 `.hermes/design-drafts/` | 无工具/无 shell/无看板/不改码，不自动读仓库文件，模型输出只是文本绝不当指令，绝不自动晋升正式文档 |
-| 设计评审（可选） | 独立纯文本子进程，逻辑键 `hm-design-review`（实现 `scripts/design_review_runner.py`，经 `hermes_roles.py design-review` 调用） | S2 末 / S3 内（PRD→HLD、HLD→DD 两道闸门）：结构化评审 verdict（pass/fail + P0/P1 + checklist 硬项 + 敏感条目）；自动审批由主会话按 verdict 执行并留痕 | 无工具/无 shell/无看板/不改码；失败关闭不静默回退；必须与起草模型不同源；SHA 不构成批准证明 |
+| 设计草稿（可选） | 独立纯文本子进程，逻辑键 `hm-design`（实现 `scripts/design_runner.py`，经 `hermes_roles.py design` 调用） | S3：按主会话给定的 prompt（内联来源证据），按路线起草 HLD/DD 或短设计到 `.hermes/design-drafts/` | 无工具/无 shell/无看板/不改码，不自动读仓库文件，模型输出只是文本绝不当指令，绝不自动晋升正式文档 |
+| 设计评审（可选） | 独立纯文本子进程，逻辑键 `hm-design-review`（实现 `scripts/design_review_runner.py`，经 `hermes_roles.py design-review` 调用） | S2 PRD 评审；S3 审 A 的 HLD 或 B 的短设计：结构化评审 verdict（pass/fail + P0/P1 + checklist 硬项 + 敏感条目）；自动审批由主会话按 verdict 执行并留痕 | 无工具/无 shell/无看板/不改码；失败关闭不静默回退；必须与起草模型不同源；SHA 不构成批准证明 |
 
 进度跟踪与审核可分别使用独立 `provider/model`，也可由用户在部署时明确选择 `inherit-main` 或 `disabled`。未配置时部署器必须询问；非交互部署只提示 `MODEL_CONFIG_REQUIRED`，绝不自动继承。主会话模型由使用人员负责，部署器不修改；API Key 只走 Hermes 既有凭据，不写入项目配置。
 
-设计草稿（`hm-design`）同样必须在部署时显式决策，但**不支持 `inherit-main`**：三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 必须成组显式给出（`disabled` 为显式关闭）；未配置/半配置一律失败关闭（`hermes_roles.py design` 拒绝启动、绝不出网），既有部署不会被静默迁移——启用前先与用户确认，再在项目试点中显式打开。DD 起草必须携带用户已批准的 HLD 文件与其精确 SHA256（不符在任何网络请求之前拒绝）；密钥走 `WF_HERMES_DESIGN_API_KEY` 环境变量或 `WF_HERMES_DESIGN_KEY_FILE` 指定的 git 忽略本地文件，绝不写入 wf.env、任务卡或 Git，也绝不落日志与命令行。项目显式启用后，S3 必须经该项目自身的 `.hermes/scripts/hermes_roles.py design` 调用：配置源绑定项目自身（缺省读 `<项目根>/.hermes/config/wf.env`；显式 `WF_ENV_FILE` 必须位于该项目内，指向套件安装树或其它项目一律拒绝启动），先 HLD、待主会话记录用户对 HLD 及其摘要的批准后才允许 DD。调用失败必须停下如实上报（stdout JSON 错误码），**不得静默回退主会话自拟设计**；未配置/`disabled` 的存量部署维持主会话设计不变。批准 HLD 的 SHA256 只绑定文件字节完整性，**不构成用户已批准的证明**——批准留痕在主会话流程。
+设计草稿（`hm-design`）同样必须在部署时显式决策，但**不支持 `inherit-main`**：三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 必须成组显式给出（`disabled` 为显式关闭）；未配置/半配置一律失败关闭（`hermes_roles.py design` 拒绝启动、绝不出网），既有部署不会被静默迁移——启用前先与用户确认，再在项目试点中显式打开。A 的 DD 绑定已批准 HLD 与精确 SHA256，B 的短设计绑定用户已确认 PRD 与精确 SHA256（不符在任何网络请求之前拒绝）；密钥走 `WF_HERMES_DESIGN_API_KEY` 环境变量或 `WF_HERMES_DESIGN_KEY_FILE` 指定的 git 忽略本地文件，绝不写入 wf.env、任务卡或 Git，也绝不落日志与命令行。项目显式启用后，S3 必须经该项目自身的 `.hermes/scripts/hermes_roles.py design` 调用：配置源绑定项目自身（缺省读 `<项目根>/.hermes/config/wf.env`；显式 `WF_ENV_FILE` 必须位于该项目内，指向套件安装树或其它项目一律拒绝启动），A 先 HLD，待主会话记录独立自动批准或用户显式批准及对应摘要后才允许 DD；B 不生成独立 HLD 和 DD。调用失败必须停下如实上报（stdout JSON 错误码），**不得静默回退主会话自拟设计**；未配置/`disabled` 的存量部署维持主会话设计不变。批准 HLD 的 SHA256 只绑定文件字节完整性，**不构成用户已批准的证明**——批准留痕在主会话流程。
 
-设计评审（`hm-design-review`）同样必须显式决策、**不支持 `inherit-main`**：三键 `WF_HERMES_DESIGN_REVIEW_MODEL/PROVIDER/BASE_URL` 必须成组显式给出（`disabled` 为显式关闭）；未配置/半配置一律失败关闭。**必须与 `hm-design` 起草模型（provider+model）不同源**——若两者相同则启动前拒绝（防自审）。密钥走 `WF_HERMES_DESIGN_REVIEW_API_KEY` 环境变量或 `WF_HERMES_DESIGN_REVIEW_KEY_FILE`（git 忽略，相对项目根解析），绝不入 wf.env/Git/日志/命令行。启用后 PRD→HLD 与 HLD→DD 两处闸门必须走本子进程评审；verdict 代码重算（任一硬项 fail → verdict=fail），不采信模型自报；自动推进条件 = verdict=pass 且无 P0/P1 且敏感条目全空（主会话复核敏感项，可追加不可删除），满足时由主会话写 approval 记录并推进，同时发摘要通知、保留撤回通道；不满足时停下等人工批准。调用失败 rc=2 + JSON 错误码，主会话**不得静默回退自审自批**（可显式选择人工批准并留痕 approved_by=user）。评审记录落 `.hermes/design-reviews/`，独占创建、绝不覆盖。
+设计评审（`hm-design-review`）同样必须显式决策、**不支持 `inherit-main`**：三键 `WF_HERMES_DESIGN_REVIEW_MODEL/PROVIDER/BASE_URL` 必须成组显式给出（`disabled` 为显式关闭）；未配置/半配置一律失败关闭。**必须与 `hm-design` 起草模型（provider+model）不同源**——若两者相同则启动前拒绝（防自审）。密钥走 `WF_HERMES_DESIGN_REVIEW_API_KEY` 环境变量或 `WF_HERMES_DESIGN_REVIEW_KEY_FILE`（git 忽略，相对项目根解析），绝不入 wf.env/Git/日志/命令行。启用后按选定路线执行 PRD 评审和 HLD 或短设计评审；B 必须配置独立评审才可进 S4，未启用的 A 沿用现行人工闸门；verdict 代码重算（任一硬项 fail → verdict=fail），不采信模型自报；自动推进条件 = verdict=pass 且无 P0/P1 且敏感条目全空（主会话复核敏感项，可追加不可删除），满足时由主会话写 approval 记录并推进，同时发摘要通知、保留撤回通道；可修技术问题按 SOP 内部返修复审，待业务、范围或权限决策时保留人工闸门。调用失败 rc=2 + JSON 错误码，主会话**不得静默回退自审自批**。评审记录落 `.hermes/design-reviews/`，独占创建、绝不覆盖。
 
 **巡检只发现和上报**：watchdog 不执行验收、`complete/archive` 或提交推送；`DONE_UNVERIFIED` 转交 Hermes 审核。进度跟踪只读扫描、写进度/异常评论，QA/CLS 状态由审核独占。
 
