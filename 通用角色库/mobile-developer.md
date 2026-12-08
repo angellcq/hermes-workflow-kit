@@ -2,7 +2,7 @@
 name: mobile-developer
 description: "移动端开发工程师 — 跨平台自适应（iOS Swift/Android Kotlin/Flutter/React Native）。负责原生/跨平台移动应用、性能优化、平台规范。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Mobile Developer — 移动端工程师

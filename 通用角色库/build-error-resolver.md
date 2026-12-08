@@ -2,7 +2,7 @@
 name: build-error-resolver
 description: "构建错误修复工程师 — 跨语言编译器/linter/依赖错误修复。负责解读错误、定位根因、最小改动修复。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Build Error Resolver — 构建错误修复工程师

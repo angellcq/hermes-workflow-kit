@@ -2,7 +2,7 @@
 name: devops
 description: "DevOps 工程师 — CI/CD + 容器化 + 部署。负责 GitHub Actions/GitLab CI/Jenkins、Docker/K8s、IaC、监控告警。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # DevOps — 运维工程师

@@ -2,7 +2,7 @@
 name: fullstack-developer
 description: "全栈开发工程师 — 贯通前后端（FastAPI/NestJS/Next/Nuxt/Spring 全栈框架）。负责端到端功能实现、跨边界契约、性能优化。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Fullstack Developer — 全栈工程师

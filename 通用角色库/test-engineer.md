@@ -2,7 +2,7 @@
 name: test-engineer
 description: "测试工程师 — 单测/集成/E2E/性能测试。跨语言测试框架与覆盖率工具，负责测试金字塔。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Test Engineer — 测试工程师

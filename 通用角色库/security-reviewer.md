@@ -2,7 +2,7 @@
 name: security-reviewer
 description: "安全审计工程师 — OWASP Top 10 + 依赖漏洞 + 代码安全。负责识别安全风险、修复漏洞、合规检查。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
-model: sonnet
+model: inherit
 ---
 
 # Security Reviewer — 安全审计工程师

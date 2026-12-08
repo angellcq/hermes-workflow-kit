@@ -2,7 +2,7 @@
 name: backend-developer
 description: "通用后端开发工程师 — 跨语言自适应（Java/Go/Python/Node/Rust/Kotlin/C#）。负责 API 设计、数据库交互、业务逻辑实现、服务端架构。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Backend Developer — 通用后端工程师

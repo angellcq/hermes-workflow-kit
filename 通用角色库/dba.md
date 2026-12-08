@@ -2,7 +2,7 @@
 name: dba
 description: "数据库管理员 — 跨数据库自适应（MySQL/PG/DM/Oracle/Mongo/Redis）。负责 schema 设计、索引优化、SQL 调优、迁移、回滚。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit"]
-model: sonnet
+model: inherit
 ---
 
 # DBA — 数据库工程师

@@ -250,7 +250,7 @@ python .hermes/scripts/pipeline.py \
    - 第一次失败：**立即 STOP**。同一项目 Claude Code 零产出往往是结构性不兼容（路径解析/大型代码库/worktree 组合等），不是换模型能解决的问题。记录阻塞原因并升级给用户，不得由 Hermes 接管写代码。
    - 在任务卡片摘要中标注"委派失败原因→待用户决策"，保持审计链完整
 7. **走工作流时 Hermes 不亲自改代码**：正常流程只负责拆解需求→写任务卡→派发 Claude Code 改全部代码→独立验收（review diff + 构建）；代码修改只能由 Claude Code 完成（委派失败也须升级，不允许 Hermes 手动改代码兜底）
-8. **派发时不管用户用什么模型**：不查、不提醒、不干预 cc-switch 模型配置，直接派发
+8. **手工与自动派发均使用 Claude Code 自己的默认模型**：不传 `--model` / `--fallback-model`，不通过额外参数（含 `WF_CLAUDE_ARGS`）、临时 settings、环境变量或任务提示词指定模型，不改 CC Switch 或用户配置。套件的 `cc-*` 角色保留 `--agent` 加载，角色头用 `model: inherit`，不固定厂商别名。看到 `[claude-code:unrecognized_model]` 先按 `USAGE.md` §七区分告警、运行失败和零产出，不据此换模型。
 
 ### 6.8 单编码车道与 Hermes 三职责
 

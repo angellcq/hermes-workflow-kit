@@ -2,7 +2,7 @@
 name: code-reviewer
 description: "通用代码审查员 — 跨语言代码审查 + 架构 smell 检测 + 最佳实践。负责审查 PR、检查代码质量、发现潜在问题。"
 tools: ["Read", "Grep", "Glob", "Bash", "Agent"]
-model: sonnet
+model: inherit
 ---
 
 # Code Reviewer — 通用代码审查员

@@ -2,7 +2,7 @@
 name: architect
 description: "架构师 — 系统设计 + ADR + 技术选型权衡。负责整体架构、跨模块设计、技术决策、可扩展性。"
 tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
-model: opus
+model: inherit
 ---
 
 # Architect — 架构师
