@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-update
 description: Use when 说「更新工作流」或问全流程部署是否最新。同步或只读核查 .hermes/。
-version: 1.5.5
+version: 1.5.6
 platforms: [windows]
 metadata:
   hermes:
@@ -133,6 +133,7 @@ metadata:
    done
    ```
    同一台机会同时出现「全局比套件**超前**」（全局改过、没回灌套件，如 deploy 技能多出整节 §2.1）与「全局**落后**」（套件加了 `references/`、改了 SKILL.md，如 project-workflow）。按「全局一定旧」的假设报结论，会漏掉前一类，并在下次全局同步时用套件旧版覆盖掉全局的新内容 —— 处置是先把全局独有的内容**回灌套件**再谈同步。套件有、全局没有的技能（`agent-bridge`/`autonomous-delivery`/`cross-language`）按「资产只进项目」属预期，不算缺失。
+   **回灌套路（实测一遍就够）**：`git diff --no-index -U0 <全局>/SKILL.md <套件>/SKILL.md` 取 `^-` 行判归属 → 把真属于全局的整节/整条插进套件并按需 bump `version:` + 在 `CHANGELOG.md`「未发布」记一条 → 再整目录覆盖全局（覆盖前备份到 `$HERMES_HOME/cache/scratch/global-bak-<时间戳>/`，用 `cp -a` 删后再拷保证文件集合一致）→ `kanban-watchdog.py` 一起同步后对一块真实板跑 `python <全局>/scripts/kanban-watchdog.py --board <板>`，输出里不应有 `WATCHDOG_ERROR` → 最后 `bash scripts/bootstrap-machine.sh --project <项目> --board <板> --check` 应为 `OK=13 WARN=0`（watchdog md5 一致）。
 
 ## 只读检查工作流进度
 
