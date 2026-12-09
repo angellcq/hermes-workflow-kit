@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-update
 description: Use when 说「更新工作流」或问全流程部署是否最新。同步或只读核查 .hermes/。
-version: 1.5.3
+version: 1.5.5
 platforms: [windows]
 metadata:
   hermes:
@@ -25,6 +25,11 @@ metadata:
 3. **不误删项目独有内容**：`.hermes/` 根下项目运行时产生的文件（任务卡、追踪矩阵等）不在套件映射内，一律保留。
 4. **需用户拍板的动作，无答复 = 不动**：下列四类不属于「例行部署」，`clarify` 超时/未答一律视为**未同意**，保持现状并在报告里列出「待拍板 + 我的建议」：① `git push`；② 替换全局件（`HERMES_HOME/scripts/*`、全局 skills 副本）；③ 挂能自动派单/自动跑任务的 cron（会烧 token 且改行为）；④ 删目标侧文件（`--prune`）。理由：这四类的副作用不在项目内、不可从 `.hermes/` 备份回滚。
    对应的**可自主做**的那一半：项目级镜像、单文件覆盖、项目独有行保留、校验与报告 —— 把这两类分开报，别把「需拍板」搵成「没做完」。
+
+### 只换工作流角色模型凭证
+
+- 新附件的模型名和地址没变时，只替换实际变化的角色凭证；设计起草/评审用既有的本机密钥文件，进程跟踪/验收用配置中的 `key_env`。不重新部署项目，不重建 cron，也不改主模型或 CC Switch。不要把密钥写入项目、命令参数、日志、回复或技能。
+- 先用无业务数据的最小请求逐个验证新凭证，禁重定向；再核对 Hermes 运行时确实解析到对应凭证，避免回退到主模型导致假绿。CLI 单次探针用 `hermes chat --ignore-rules -t '' --oneshot -Q --provider <alias> --model <model> -q '<probe>'`：`-Q` 是静默，`-q` 才接提示词。
 
 ## 套件源（单一事实源）
 
@@ -63,11 +68,34 @@ metadata:
 
 `README.md`、`DEPLOY.md`、`LICENSE`、`tests/`、`.git/`、`.gitignore`、`.gitattributes`。
 
+## 只读盘点「本机多少项目用了全流程」
+
+这是部署盘点，不是更新：全程只读，不复制、不删除、不改配置。
+
+1. **先发现有完整资产的候选项目**。对隐藏 `.hermes/` 直接用有界 shell glob 探测目录，避免依赖会忽略隐藏目录的文件索引；扫描本机常见项目根至项目根三层，并 `sort -u` 去重。报告实际扫描范围，不把有界扫描说成绝对全盘：
+   ```bash
+   shopt -s nullglob
+   for p in /d/*/ /d/*/*/ /d/*/*/*/ /f/*/ /f/*/*/ /f/*/*/*/; do
+     [ -d "$p/.hermes" ] && printf '%s\n' "$p"
+   done | sort -u
+   ```
+   用户目录下的项目另按实际根目录补扫；不要为盘点递归遍历系统目录或整个用户配置目录。
+2. **区分「全流程资产」与自动派单配置**。完整部署至少核对 `Hermes制度层.md`、`Hermes模板库/`、`skills/`、`scripts/`、`config/`、`通用角色库/`；只有 `.env`/`config.yaml` 的 `.hermes/` 是 Hermes 配置目录，不计入，套件源仓库也不计入。另读 `config/wf.env` 的 `WF_BOARD`/`WF_REPO`：有它才报「已配置看板自动派单」；缺失只报「已部署资产、未配置自动派单」，不能误判成未使用。
+3. **报告先给两个数**：完整部署项目数、其中已配置自动派单数；随后列「项目 / 实际路径 / 看板或派单状态」表，末尾列排除项及原因。不要顺手做版本升级或补 `wf.env`。
+
 ## 只读核查「全流程是不是最新」（用户常这样问，别顺手更新）
 
 用户说「检查一下这里的全流程部署是不是最新的」= **只读审计，不是「更新工作流」**：全程 `fetch`/`diff`/`md5`，不 pull、不覆盖、不删。先出结论，需要动的地方单独问（替换全局件属核心原则 4）。顺序：
 
 1. **套件源新鲜度**（不要直接 pull）：`git -C "$SRC" fetch origin` 后 `git log --oneline HEAD..origin/main`（落后几条）与 `origin/main..HEAD`（本机未推几条）**各看一遍**；两者皆空 = 套件缓存即最新。
+   **先确认 fetch 真的成功了，否则上面的比对是假绿**：SSH 不通时 git 只打一行 `Please make sure you have the correct access rights` 就退出，`origin/main` 引用原地不动，两条比对照样输出「behind 0」——于是把几天前的陈旧缓存报成「已是最新」。别用 `git fetch … | tail -3` 后信输出（管道吞掉退出码），SSH 失败就走镜像 URL 直接取，比对目标换成 `FETCH_HEAD`：
+   ```bash
+   git -C "$SRC" fetch https://gh-proxy.com/https://github.com/angellcq/hermes-workflow-kit.git main
+   git -C "$SRC" log --oneline HEAD..FETCH_HEAD    # 远端有、本机没有（=需更新的内容）
+   git -C "$SRC" log --oneline FETCH_HEAD..HEAD    # 本机未推（非空且上一行也非空 = 已分叉，禁止 ff-only/reset）
+   git -C "$SRC" diff --name-status HEAD..FETCH_HEAD   # 先看清远端改了哪些文件，判断要不要动项目
+   ```
+   用 URL fetch 不会更新 `origin/main`，此时**必须**读 `FETCH_HEAD`，回头再读 `origin/main` 会得到旧位置。
 2. **镜像三件套校验**（口径同执行步骤 5，只读版）：
    ```bash
    for d in Hermes模板库 skills config scripts 通用角色库; do
@@ -85,6 +113,16 @@ metadata:
    - `<项目>/.hermes/DEPLOY.md` 等历史单文件 → 早先部署遗留，不在映射内，无功能影响。
    - 项目侧多出的任务卡/`tasks/`/`logs/`/`Hermes制度层.md` 本地增补段 → 项目自有，保留。
 4. **报版本 + 一把总闸**：报镜像首条 CHANGELOG 版本与套件 `git log -1 --format='%h %ad %s' --date=short`，再跑 `bash "$SRC/scripts/bootstrap-machine.sh" --check --project <项目根> --board <板>`，要 `OK=13 WARN=0 FAIL=0`（角色 cc-*.md 数与仓库顶层一致、wf.env 与 --board 一致、watchdog md5 一致、cron 已挂、心跳存在）。
+   `diff -rq` 的「内容不一致=2」只说得出**几个文件**不同，说不出**落后几版**，用户问「是不是最新版」要能答版本号。逐技能列版本，并按文件粒度点明缺的是哪几节：
+   ```bash
+   for s in $(ls "$SRC/skills"); do
+     vP=$(grep -m1 '^version:' "$PROJ/.hermes/skills/$s/SKILL.md" 2>/dev/null | tr -d '\r')
+     vS=$(grep -m1 '^version:' "$SRC/skills/$s/SKILL.md" | tr -d '\r')
+     [ "$vP" = "$vS" ] || echo "  $s: 项目[$vP] 套件[$vS]  $(wc -l < "$PROJ/.hermes/skills/$s/SKILL.md")/$(wc -l < "$SRC/skills/$s/SKILL.md") 行"
+   done
+   grep -m2 -E '^## v' "$PROJ/.hermes/CHANGELOG.md"   # 项目侧最高版本，与套件首条对照
+   ```
+   只列不等项，输出即结论。`--board` 别猜：`grep WF_BOARD "$PROJ/.hermes/config/wf.env" | tr -d '\r'` 取（板名常≠项目名）。
 5. **两层分开报，别混成一句「不是最新」**：① 项目 `.hermes/` 镜像；② 运行时全局副本（`$HERMES_HOME/skills/devops/*`、`$HERMES_HOME/scripts/*`）。常见结论是「镜像最新 / 全局有漂移」。
 6. **全局副本漂移是双向的，别只假设一个方向**：
    ```bash
@@ -95,6 +133,13 @@ metadata:
    done
    ```
    同一台机会同时出现「全局比套件**超前**」（全局改过、没回灌套件，如 deploy 技能多出整节 §2.1）与「全局**落后**」（套件加了 `references/`、改了 SKILL.md，如 project-workflow）。按「全局一定旧」的假设报结论，会漏掉前一类，并在下次全局同步时用套件旧版覆盖掉全局的新内容 —— 处置是先把全局独有的内容**回灌套件**再谈同步。套件有、全局没有的技能（`agent-bridge`/`autonomous-delivery`/`cross-language`）按「资产只进项目」属预期，不算缺失。
+
+## 只读检查工作流进度
+
+1. **定范围**：按项目实际 `config/wf.env` 的 `WF_BOARD` 对齐项目、巡检 job 和派单哨兵 job。只核查时不运行、恢复或编辑 cron，不领取卡，不补写验收状态。
+2. **核对两条运行链**：分别读取巡检与哨兵的最近一次实际运行、产物或错误；取证方法见 `hermes-agent` 的 Cron 小节。`bootstrap-machine.sh --check` 证明接线与注册，不能代替运行记录；巡检出报告也不证明派单正常。跨多板一次采集，最后核对已取证的板数与范围。
+3. **核对交付进度**：查项目板的待派、执行中和阻塞卡（CLI 如 `hermes kanban --board <板> list --status ready`），再看独立的验收证据。开发卡 `done`、套件回归通过、巡检成功均不等于项目验收通过；`QA_EVIDENCE none` 或没有验收证据就报「未验证」。
+4. **简报**：先给时间点和总体结论，再分列「发布/部署版本」「最新巡检结果」「派单是否可用」「开发与验收」。异常附板名、卡号或运行记录；区分未运行、运行失败、无变化而未出新报告，不用旧的 `ok` 冒充本轮通过。
 
 ## 执行步骤
 
@@ -197,6 +242,6 @@ metadata:
 - **多项目批量更新**：一次更多个项目时，逐项目备份（`tar --force-local -czf`）→ tar 管道镜像 → 逐项目 `diff -rq` 校验 → 汇总表输出。校验通过标准：映射内文件与源**逐字节一致**、文件数只增不减（增 = 新能力，如 v4.5 引入的 `scripts/kanban-watchdog.py` 与 kanban-executor 下的看板机制说明书）。
 - <!-- v5.0-P8 --> **原生程序路径用盘符正斜杠**：给 git/python/hermes.exe 传参必须 `C:/x/y`，`/c/x/y` 会 `cannot change to`；详见 `hermes-workflow-deploy` §1 第 5 条。
 - <!-- v5.0-P8 --> **本技能 `scripts/` 目录**：`deploy-one-project.sh` 支持环境变量 `SRC` 覆盖套件源路径（缺省 `F:/Gitee.com/hermes-workflow-kit`），无其他硬编码本机路径；换机时 `SRC=<新路径> bash deploy-one-project.sh ...` 即可。
-- **本机套件源已迁到 `D:/MyCode/hermes-workflow-kit`，`F:` 盘整盘不存在**：漏传 `SRC` 时脚本第一步就 `✗ 套件源 F:/Gitee.com/hermes-workflow-kit 不存在` 退出（这是好事，别当脚本坏了）。批量更新一律写成 `SRC=D:/MyCode/hermes-workflow-kit bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目> --prune`。
+- **本机套件源就在 `F:/Gitee.com/hermes-workflow-kit`（`D:/MyCode/hermes-workflow-kit` 是历史位置，已不存在）**：漏传 `SRC` 时脚本第一步就 `✗ 套件源 F:/Gitee.com/hermes-workflow-kit 不存在` 退出（这是好事，别当脚本坏了）。批量更新一律写成 `SRC=D:/MyCode/hermes-workflow-kit bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目> --prune`。
 - **旧版脚本会在项目 CHANGELOG 尾部留一个「空局部段」**：历史上被 `comm -13` 误判的残留表现是文件末尾只剩 `---` + `## 项目局部记录（部署时保留）` + 一行套件历史标题，此时项目 `CHANGELOG.md` 的 md5 与套件源**不相等**（新版脚本本身幂等，连跑两次 md5 稳定）。处置：核对正文是套件正文前缀后直接 `cp "$SRC/CHANGELOG.md"` 覆盖，复验 7 个项目 md5 与套件一致、`grep -c 项目局部记录` = 0。
 - **跑 `tests/run_tests.sh` 必须后台跑，且先清测试板**：本机 `hermes` CLI 单次调用约 10s（不是注释里写的 2-4s），第 10 步派单守卫单跑约 8-10 分钟、整个套件 20 分钟起，前台跑会被工具超时打断；被打断的那一轮会把测试板 `kit-p2-selftest-guards` 留成 **archived**（`boards rm` 默认归档不删卡），下一轮 `hermes kanban create` 按标题返回那张**归档卡**，B5 于是报 `cannot claim ... status=archived` 假红。处置：重跑前 `hermes kanban boards rm kit-p2-selftest-guards --delete`，然后后台跑 `tests/test_dispatch_guards.sh` 并轮询日志。判断真假红只看 `═══ 结果：N 通过 / M 失败 ═══` 尾行，不要用 grep 的退出码当结论。

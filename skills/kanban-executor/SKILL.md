@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.2.0
+version: 1.2.1
 platforms: [windows, linux, macos]
 ---
 
@@ -466,6 +466,30 @@ for t in <卡...>; do hermes kanban --board <板> archive "$t"; done
 - **VS18 + 任意 .NET Framework csproj 的复跑口径**（`D:/Program Files/Microsoft Visual Studio/18/Community`）：先 `find . -name "*.sln"` 探一眼——客开仓常常**没有 sln**，直接 `MSBuild xxx.sln` 只会报找不到文件；无 sln 就逐个 `MSBuild.exe <csproj> /t:Rebuild /p:Configuration=Debug "/p:NuGetRuntimeIdentifier=" /m:1 /nologo /v:m`。不加 `/p:NuGetRuntimeIdentifier=` 时还原阶段会报 `Your project file doesn't list "win" as a "RuntimeIdentifier"` —— 这是 VS18 的工具链伪错，**不要去改 csproj**，加参数即归零。单测用同安装目录下 `Common7/IDE/CommonExtensions/Microsoft/TestWindow/vstest.console.exe <bin\…Tests.dll> /Logger:console;verbosity=normal`。MSBuild/vstest 的日志是 **GBK**，python 读要 `decode('gbk','replace')`，否则「测试总数/通过数」汇总行乱码、正则静默抓不到（抓不到时直读日志尾部，不要把解析失败当成测试失败）。
 
 
+
+### 5. 看板排空（用户说“都归档 / 不用做了”）
+
+1. **先定范围**：`hermes kanban boards` 列出的才是注册板（桌面只显示当前一块）。单板排空直接做；
+   跨板（尤其积了十几张 todo 的板）先问一句 —— 归档后界面不再显示，找回只能靠 CLI 翻 archived。
+2. **先查有没有东西在造卡**，否则归档白做：归档完几十秒又冒出新卡 = 有自测/哨兵在循环建卡。
+   用 PowerShell 抓命令行（**`wmic process get commandline` 在本机 Win11 返回空，别用**）：
+
+   ```bash
+   powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -match 'test_dispatch_guards|run_tests\.sh|dispatch-lane\.sh|card-sentinel' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-List"
+   ```
+
+   `taskkill /F /T /PID <pid>` 杀最上层那一棵；**父进程已死的孤儿 shell 会活下来**（ParentProcessId 指向已消失的 pid），
+   所以杀完必须再跑一遍上面的查询，直到只剩自己那条查询命令（排除法：`-notmatch 'Get-CimInstance'`）。
+   正则只锁脚本名/仓库路径，别宽到 `test_` 这种词 —— 会连带杀掉无关的测试进程。
+3. **杀干净后等 60 秒再归档**：期间仍出现新卡（`created_at` 晚于 kill 时刻）说明还有第二个循环在跑。
+4. **归档**：`hermes kanban --board <板> archive <卡1> <卡2> ...`（一次给多个 id；`archive --rm <id...>` 才是物理删除）。
+5. **验收判据**：`hermes kanban --board <板> ls --json` **不含 archived**，返回 `[]` 即板上已无活动卡；
+   `boards` 汇总那一行只剩 `archived=N` 同理。别把“列表里还有卡”当成没归档干净 —— 那是还有活动卡。
+6. `ls --json` 输出是**裸数组**（`[{...}]`），不是 `{"tasks": [...]}`：脚本里直接迭代，写 `.get("tasks")` 会 AttributeError。
+7. **板目录 ≠ 注册板**：`~/AppData/Local/hermes/kanban/boards/` 下有大量历史自测板目录
+   （`kit-p3-selftest-*`、`kit-p2-dbg*`、`p3a-probe*`…），CLI 对它们一律 rc=1 读不了，`boards` 也不列。
+   用户说的“看板”指注册板，别把这些目录算进范围；要清只能删目录，且先问。
+8. 排空后 `kanban-board-watchdog` cron 仍会按周期空转 → `hermes cron pause <job_id>`（见「兜底运维」第 2 条）。
 
 ## 命令速查（全集见 `hermes kanban --help`）
 
