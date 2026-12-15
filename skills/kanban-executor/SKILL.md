@@ -1,7 +1,7 @@
 ---
 name: kanban-executor
 description: "Use when 看板任务需要自动认领/巡检/回收. Kanban 任务生命周期自动化."
-version: 1.2.1
+version: 1.3.3
 platforms: [windows, linux, macos]
 ---
 
@@ -11,7 +11,7 @@ platforms: [windows, linux, macos]
 
 自动管理 Hermes Kanban 任务生命周期：派发路由、认领复核、超时回收、状态验证闭环。
 
-**P20 职责边界**：Claude Code（`cc-*`）承担全部前后端代码；Hermes 主会话只做 S1～S4；`hm-progress` 是独立 cron 进度跟踪；`hm-verify/hm-delivery` 是独立审核子进程。`hm-*` 是逻辑角色，不注册 profile。`cx-*` 已废止，直接派单在 claim 前拒绝。watchdog 只输出信号，进度角色只报告/评论，QA/CLS 由审核独占；任何巡检不得自行 complete/archive/commit/push。进度跟踪（`hm-progress`）四项规定动作：①看板状态核对——显式 `--board`，只 read/report/comment，零生命周期流转；②门聚合——DEV done ≠ QA pass，分列上报；③阻塞归属与升级；④证据留痕。依赖链用原生 DEV→QA→下游：`link <父卡> <子卡>` 先父后子，新建卡 `create --parent <父卡id>`。派单链路保持不变：哨兵不认领过期 QA 卡、不自动 block，只上报。审核（S6）通过以 `complete --metadata '{"wf_qa_v1":{"verdict":"pass","dev_task_id":...,"commit":...,"evidence":...}}'` 落库并回读核对，退回/证据缺失只评论不 complete；S7 由 `hm-delivery` 按 `project-workflow` 核对本地合入与清理证据后归档，巡检和执行器不负责 Git 合入或清理。`hm-design` 设计草稿子进程（可选，显式配置才启用）**不上板**：`hermes_roles.py design` 只写 `<项目>/.hermes/design-drafts/` 草稿文件，无看板卡与生命周期流转；哨兵/巡检/watchdog 不认领、不派单、不验收、不归档 design-drafts 文件，草稿晋升正式 HLD/DD 由主会话在用户批准后完成。
+**P20 职责边界**：Claude Code（`cc-*`）承担全部前后端代码；Hermes 主会话只做 S1～S4；`hm-progress` 是独立 cron 进度跟踪；`hm-verify/hm-delivery` 是独立审核子进程。`hm-*` 是逻辑角色，不注册 profile。`cx-*` 已废止，直接派单在 claim 前拒绝。watchdog 只输出信号；`hm-progress` 汇总状态、门禁、阻塞与证据，权限仅限指定板的读取、报告和评论。以下建卡、改派、认领、回收、解阻、完成、归档和写 ack 的处置规程只供有授权的对应角色使用，进度 cron 不执行；QA/CLS 由独立审核负责。
 
 
 
@@ -37,7 +37,7 @@ platforms: [windows, linux, macos]
 
    别的项目正在跑的巡检从此静默盯错板；建完保留原指针，之后每条命令显式带 `--board <新板>`。
 
-2. **assignee 是路由键，不是负责人备注**。本 kit 只有合法路由键 `cc-<角色>`（Claude Code）与
+2. **assignee 是路由键，不是负责人备注**。本 kit 的合法路由键是 `cc-<角色>`（Claude Code）与
 
    `hm-<用途>`（Hermes 逻辑角色）——均为**非真实 profile 名**，内置 dispatcher 的 profile 门会跳过
 
@@ -45,11 +45,11 @@ platforms: [windows, linux, macos]
 
    前缀合法、`~/.claude/agents/cc-<角色>.md` 存在、对应板有哨兵覆盖；`hermes kanban assignees` 显示
 
-   `ON DISK: no` 是预期状态，不代表不可派。旧名 `claude-code-lane` 等非 `cc-`/`hm-` 前缀既被网关跳过、
+   `ON DISK: no` 是预期状态，不代表不可派。
 
-   也被哨兵排除，**禁止再用**。
+   开发卡建卡时就设置最终路由，并立即回读 assignee。手工派发用 `claude-code-lane`，同时在任务书注明要传给 Claude Code 的 `cc-<角色>`；只有项目明确启用且本批获准自动派发时才在卡上用 `cc-<角色>`。非真实 profile 只能防网关抢单，不能防匹配 `cc-` 的项目哨兵取单；不要把手工等待误判为漂移而改派（assignee 写了 `claude-code-lane` 却指望哨兵自动派发，会落到 `skipped_nonspawnable` / `stranded_in_ready`——要么改成 `cc-<角色>`，要么改用 `dispatch-lane.sh` 手工派）。
 
-   **禁止把卡 assign 给 `default` 或任何真实 profile 名**，除非明确要走 Hermes 内置 worker。
+   **禁止把开发卡 assign 给 `default` 或任何真实 Hermes profile 名**。
 
    配套前提：本机 `kanban.default_assignee` 必须为空（否则无 assignee 的 ready 卡会被网关
 
@@ -107,11 +107,9 @@ hermes kanban --board <板> create "T-NNN: <动词+对象+结果>" \
 
   --workspace worktree --branch claude/<slug> \
 
-  --idempotency-key T-NNN --initial-status running --json
+  --idempotency-key T-NNN --json
 
-#    ↑ 路由键（非真实 profile 名，防网关抢单）  ↑ 防重复建卡   ↑ 手动 claude -p 派发时用 running 占位，
-
-#                                                              否则 ready 卡会被 dispatcher 认领后双跑
+# 有前置卡时加 --parent <父卡ID>；仅允许失败一次时用 --max-retries 1。
 
 
 
@@ -121,8 +119,8 @@ hermes kanban --board <板> list --json | python -c "import sys,json;[print(t['i
 
 
 
-# ③ 写 TASK.md 落盘 → 派发（dispatcher 自动认领，或手动 claude -p）
-#    ↑ 派发前必须 `promote <id>` 把 running 占位卡打回 ready，否则哨兵跳过不派
+# ③ 确认板上 ID 与路由，落 TASK.md → 核实工作区、父卡状态与冻结资料 → 正式 claim 派发。
+#    手工派发交给 dispatch-lane.sh；不要先 claim 再调一个会自行 claim 的派单器。
 
 
 
@@ -140,19 +138,13 @@ hermes kanban --board <板> complete <id> --summary "<验收结论>" --metadata 
 
 - `--idempotency-key` 一律填任务卡 ID，补账/重跑天然去重
 
-- **`--initial-status running` 不能替代 `claim`**：无 `claim_lock/claim_expires` 的 running 卡
-
-  会被 `reconcile_orphaned_running` 在 ~60 秒内打回 `ready`（`kanban_db_dispatch.py:852-913`）。
-
-  running 占位只用于"建卡后立刻手动 `claude -p` 派发"的窗口期，占位后必须马上派发
+- **建卡不要用 `--initial-status running` 占位**：没有真实认领锁的 running 随时可能被回收。待前置满足且任务书就绪，再做正式认领；`todo` 是父卡未满足的正常等待态，不强提。活哨兵板若允许自动派发，也要等任务书和工作区齐备、核对将被取单的卡后再开放自动路由。
 
 - **会话收尾自查**：diff `.hermes/tasks/` 新增 TASK.md 与本会话建卡 id 清单，
 
   发现漏板的当场补建并回补状态，禁止留给下次
 
-- 已合并的漏板历史任务补账：`create --initial-status running` 后立刻 `complete --summary "<commit+验收结论>"`；
-
-  未验收完的建卡后 `block <id> --kind needs_input "<待办原因>"`，不许默默留在 ready
+- 已完成阶段补账：先核对原审批或交付证据，再沿原生依赖顺序 `claim`、回读 running、`complete --summary "<证据>"` 并回读 done；勿用 running 占位伪造执行。未完成的阶段按真实前置留在 todo，或用类型化 block 记录确需人工处理的阻塞。
 
 
 
@@ -206,13 +198,15 @@ hermes kanban --board <板> list --status ready --json
 
 - lane worker（agent-bridge 后台任务）由哨兵脚本轮询 `~/.workbuddy/agent-bridge/tasks/*/status.json`
 
-  判活：PID 死 → `BRIDGE_LANE_DEAD`；日志超阈值无更新 → `BRIDGE_LANE_STALE`
+  判活：PID 死 → `BRIDGE_LANE_DEAD`；日志超阈值无更新 → `BRIDGE_LANE_STALE`。
+
+- **查「有没有卡住」时分开核对认领、worker 活动与产出**：先用显式 `--board` 的 `show` 锁定 run、工作区和前置，再对照该 run 的进程树、转录最后活动时间与派发前文件快照（含未跟踪文件）。`running` 或 PID 存活只说明仍占用，不证明有进展；包装器输出静默也不证明 worker 卡死。汇报先给结论，再给最后活动、是否已有本轮落盘及下游是在正常等前置还是真阻塞。仅要求检查时不停止、不重派、不改配置。取证步骤见 `references/dispatch-lane-triage.md`。
 
 - **完成唤醒信号 `BRIDGE_LANE_DONE <task_id> <completed|failed>`**：claude-bg 经 task_dir/run.sh
 
   收割器包装，claude 退出必写终态进 status.json（旧版只在启动时写 running，完成后状态永远停留 →
 
-  无人续接）。watchdog 对未确认终态报 DONE，巡检 agent 收到后：
+  无人续接）。watchdog 对未确认终态报 DONE。`hm-progress` 仅登记证据、待处理角色及升级条件后退出；只由获授权的处置角色继续以下步骤：
 
   1. 读该任务目录 status.json / output.txt / claude.log 尾部；
 
@@ -314,7 +308,7 @@ hermes kanban --board <板> list --status ready --json
 
 watchdog 信号后只处置三类：`SENTINEL_DEAD`（哨兵僵死 → 补跑 tick / 查 cron）、
 
-`ASSIGNEE_DRIFT`（漂移卡会被网关抢单 → 立即 `assign` 回 `cc-` 前缀 lane）、`BLOCKED`
+`ASSIGNEE_DRIFT`（漂移卡会被网关抢单 → 立即 `assign` 回 `cc-` 前缀 lane；**例外先查入库再改派**：assignee=`claude-code-lane` 这类全名既不匹配哨兵 `cc-` 前缀（永不派单 → `stranded_in_ready` 每轮刷）又不是真实 profile（网关也不抢）。若该卡产出已按白名单文件 commit 且为 origin 分支祖先，判『已完成未收口』，只汇报待拍板收口，**不得改派重跑**——重派＝在已入库代码上双写）、`BLOCKED`
 
 （按「完成验证闭环」与「超时与孤儿回收」处置）。不要在 agent 侧重复实现哨兵的派发动作。
 
@@ -332,7 +326,7 @@ watchdog 信号后只处置三类：`SENTINEL_DEAD`（哨兵僵死 → 补跑 ti
 
 | 孤儿 claim_lock（卡 ready 但 claim 报 lock=） | **裸跑一次 claim（不要重定向输出）**看真实报错 | 确认锁主进程确已死亡 → `reclaim <卡号>`；**不要用 `unblock` 治孤儿锁**（卡不是 blocked 态，无效动作） |
 
-| 卡超时（running 过久） | `show` 对比 `started_at`；或 `diagnostics` 列出活跃诊断项 | 可恢复 → `reclaim` 后重派；不可恢复 → `block --kind needs_input "需人工介入：XXX"` |
+| 卡超时 | `show` / `diagnostics` 核对已触发的超时、退出证据与实际 worker；运行时长本身不是卡死证据 | 有授权才处置；确认旧 worker 整棵进程树已退出、保留已有产出后，再按证据回收或定向重派；需人工时按实际原因类型化阻塞 |
 
 | 同因 block→unblock→再 block 循环 ≥2 次 | 卡自己掉进 `triage`（机制使然，非 bug） | 人工分诊：`specify` 细化或改派后 `promote`；看 `block_recurrences` 与 `block_loop_detected` 事件 |
 
@@ -441,19 +435,7 @@ for t in <卡...>; do hermes kanban --board <板> archive "$t"; done
 一律按「未验」处理，走 §4 完整闭环（git diff 非空 + 编译通过 + 测试通过 + 白名单核对），缺一项就打回重派，
 绝不能因为 summary 写了「完成」就放行。
 
-**零产出失败的处置：重派 vs 自实现决策**：
-
-- 默认打回 ready 等哨兵重派（保留 lane 写代码的分工纪律）。
-- **例外：小改动自实现短路**（满足全部条件时 Hermes 直接实现，省一个派单周期）：
-  1. 改动量 < 约 50 行代码，纯 UI 层或纯语法修复；
-  2. 不涉及服务层、SQL、业务规则变更；
-  3. 方案在 DD/规格里已经写死，无歧义、不需拍板；
-  4. 自己跑构建 + 测试 + 代码审查能完全覆盖验收。
-  实现后照常走验收闭环（构建/测试/diff 白名单），通过后在卡上补验收评论并归档，注明「lane 零产出，由 Hermes 自实现」。
-  不满足以上任一条件的一律重派，不可借「效率」名义越界改业务逻辑。
-
-打回方法：把卡从 done 改回 ready（`hermes kanban --board <板> edit <id> --status ready`
-或 SQLite 直改 status+claim_lock+completed_at），补验收失败评论，等哨兵重派。
+**零产出失败的处置**：先确认 worker 已退出，在卡上记录实际候选工作区、退出结果和零差异证据。由有权处置者按本机 CLI 和卡片状态选择解阻重派或新建返修卡；保留原来批准的手工/自动路由，不直改板库。即使只是几行修复，也交给 Claude Code；Hermes 不接管编码。
 
 
 
@@ -503,7 +485,7 @@ for t in <卡...>; do hermes kanban --board <板> archive "$t"; done
 
 |------|------|
 
-| **建卡（S4 第一步，见 §0）** | `hermes kanban --board <板> create "T-NNN: <标题>" --body "..." --assignee <lane名> --workspace worktree --branch claude/<slug> --idempotency-key T-NNN --initial-status running --json`（建卡后必须 `promote <id>` 回 ready，否则哨兵跳过 running 卡不派单） |
+| **建卡（S4 第一步，见 §0）** | `hermes kanban --board <板> create "<任务编号>: <标题>" --body "..." --assignee <lane名> --idempotency-key <任务编号> --json`（有父卡加 `--parent`；不以 running 占位代替真实认领） |
 | **依赖链** | `hermes kanban --board <板> link <父卡id> <子卡id>`（子卡自动回 todo，父卡 done 后哨兵自动提 ready；不是异常） |
 
 | workspace 为目录时 | `--workspace dir:<绝对路径>`（不是 `dir <路径>`，冒号分隔，无空格） |
@@ -522,9 +504,9 @@ for t in <卡...>; do hermes kanban --board <板> archive "$t"; done
 
 | 释放孤儿/过期认领 | `hermes kanban --board <板> reclaim <卡号>` |
 
-| 标记完成 | `hermes kanban --board <板> complete <卡号> --summary "..."`（对已 done/已归档卡报 `cannot complete <id> (unknown id or terminal state)` 是幂等误报——先 `show` 核实真实状态，别把报错当失败重试） |
+| 标记完成 | `hermes kanban --board <板> complete <卡号> --result "<验收结论>" --metadata '{"changed_files":[...]}'`（`--result` 必填，空完成被拒绝报 `completion blocked: ... has no result or summary evidence`；**没有 `--comment` 参数**，评论用 `comment` 子命令；对已 done/已归档卡报 `cannot complete <id> (unknown id or terminal state)` 是幂等误报——先 `show` 核实真实状态，别把报错当失败重试） |
 
-| 类型化阻塞 | `hermes kanban --board <板> block <卡号> --kind needs_input "reason"` |
+| 类型化阻塞 | `hermes kanban --board <板> block <卡号> "reason" --kind needs_input`（**reason 必须在 `--kind` 之前**：`reason` 是 `nargs='*'` 位置参数，写成 `block <卡号> --kind needs_input "reason"` 会报 `unrecognized arguments: <reason>` 且卡留在 ready——2026-12-09 kit S5 实测。`--kind` 仍是必带项，位置只是要让位给位置参数） |
 
 | 解阻/提卡 | `hermes kanban --board <板> unblock|promote <卡号>` |
 
@@ -600,7 +582,7 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
 
 - **旁路**：`codegraph-review` 在编码代理改码**之前**被调用评估波及面，评估报告作为任务卡附件
 
-- **兜底**：cron 任务 `kanban-board-watchdog` 每 15 分钟跑 `scripts/kanban-watchdog.py`（monitor 模式，指纹不变不唤醒 agent、零 token；变化才唤醒本技能规则处置：悬空卡补派 lane、超时卡回收/阻塞、done 卡只标记待独立审核、lane 断头判死因、孤儿锁 reclaim）。**进度 cron 加载本技能时只允许报告/评论，不得执行 done 卡验收闭环、complete、archive、commit 或 push**；S6/S7 由 `hm-verify` / `hm-delivery` 独立执行。指纹信号：CLAIM_PENDING / IN_PROGRESS_TIMEOUT / DONE_UNVERIFIED / BLOCKED / BRIDGE_LANE_DEAD / BRIDGE_LANE_STALE / BRIDGE_LANE_DONE（处置见 §2）/ DIAG_ACTIVE。部署见 kit DEPLOY.md「三、部署步骤」第 4 步（看板巡检 watchdog）
+- **兜底**：watchdog monitor 只探测并输出指纹，变化唤醒进度角色。悬空卡、超时、孤儿锁和 lane 断头由 `hm-progress` 定位并升级给有权处置者；`DONE_UNVERIFIED` 交 `hm-verify`。进度 cron 不改派、回收、阻塞、结案、归档、提交或推送；有权处置者按 §2–§4 执行。部署见 kit DEPLOY.md 的看板巡检小节。
 
 - **兜底运维**（两条，铁律 1 对 cron 同样成立）：
 
@@ -653,8 +635,6 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
 14. **仓库会在脚下动**：本项目 dev 曾被"迁移制盘脚本"机器人（author `lxd`）一次推 10 个提交并删文件。每轮重读 `git rev-parse HEAD`、`git ls-tree -r --name-only HEAD | grep <产出>`、`git diff --stat <我的commit> HEAD -- <产出>` 三件套确认自己的产出幸存，不要沿用上轮读数。
 
 15. **改技能前先确认改的是“被加载的那一份”**：同名双份（如根 `skills/<name>/` 与 `skills/<类>/<name>/`）会被 loader 按歧义跳过，只在简报里留一句“名称歧义、我按某版规则执行”——于是两份内容各自漂移、没人知道 agent 实读哪份（实测两份的纪律条完全不同）。所以：① 写完必须回到**目标文件** grep 一句自己新写的独特短语，并核对 frontmatter `version` 真前移了（短语没命中就是没落地：实测一轮自称补了 6 条纪律，两份文件里都搜不到，版本号还停在旧值）；② 被 cron/agent 配置按裸名引用的技能，名字必须全局唯一，否则每轮都在靠运气挑副本。
-
-16. **create 后必须 promote 回 ready**：`create --initial-status running` 的卡会被哨兵跳过（只派 ready），必须立即 `hermes kanban --board <板> promote <id>` 打回 ready 才能进派单池。实测本仓 T-APFX-DEV-1 建卡后卡在 running 状态无人派单，promote 后哨兵正常认领。
 
 17. **link 依赖后子卡自动回 todo**：`link <父> <子>` 会把 ready 子卡打回 todo（父卡未 done 时不进派单池），这是预期行为不是异常；父卡 done 后哨兵自动提 ready。实测本仓 T-APFX-DEV-2 link 父卡后状态 ready→todo，父卡 done 后自动提 ready。
 
@@ -710,8 +690,29 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     ② `dispatch-lane.sh` 全程没有 `cd`：worker 继承 cron/哨兵的 cwd，改文件改到错的仓库，快照对比的却是另一个树。
     现在 `( cd "$project_dir" && claude ... )`，并 `--add-dir` 放行 TASK.md 所在的临时目录（cwd 一换，
     “只允许访问会话工作目录”就把 %TEMP% 里的 TASK.md 挡在外面）。③ cron 以**关闭的 stdin** 启脚本时，
-    `subprocess.run` 继承无效句柄 → `[WinError 6] 句柄无效`，`sentinel_tick.py:114` 缺 `stdin=subprocess.DEVNULL` 必中；
-    实测 tick.log 682 行里 359 行 rc=1 全是这个。三件都修完再谈“模型不行”。
+`subprocess.run` 继承无效句柄 → `[WinError 6] 句柄无效`，`sentinel_tick.py:114` 缺 `stdin=subprocess.DEVNULL` 必中；
+实测 tick.log 682 行里 359 行 rc=1 全是这个。三件都修完再谈“模型不行”。
+
+34a. **同一 WinError 6 缺陷在监控件里没修全（2026-12-07 实测）**：`sentinel_tick.py` 已带 `stdin=DEVNULL`，
+但 `kanban-watchdog.py`（L160/L175/L266）和 `progress_snapshot.py`（`_spawn` L100）三处 `subprocess.run`
+仍裸继承 stdin。网关重启后（gateway-exit-diag 记 `console_window_attached: true` 的新形态）cron 起的
+包装壳拿到无效 stdin → 指纹整行塌成 `PROG_ERROR kanban_list cli_OSError` + `WATCHDOG_ERROR OSError`，
+**一次命中 6/9 块板**（jtdb、hljjt-hcgccloud、hermes-update、jt-business-partner-mcp、tunnel-management、ys-beichun）。
+判据与坑：① 这是**监控失明**不是板上有事——别把 error 指纹当进度变化汇报；② 板上真状态要自己带
+`stdin=DEVNULL` 复跑 `progress_snapshot.py --board <板>` 才拿得到（实测复跑即出完整 32 卡指纹）；
+③ 修复优先级：包装壳层 `exec ... </dev/null` 是零改码的立即止血（本机唯一没中招的 `progress-xhhk.sh`
+就是这么写的），脚本层 `stdin=subprocess.DEVNULL` 是根治，两处都要落，且 kit 源
+`D:/MyCode/hermes-workflow-kit/scripts/` 与项目 `.hermes/scripts/` 两份副本一起改，否则重跑 bootstrap 回退；
+④ 潜伏态：`monitor_last_output.txt` mtime 早于网关重启时刻的板（north-pure-sync-web、
+report-changes-in-detail 停在 12-06 20:50）不是健康，是还没跳下一轮，下个 tick 同样崩。
+⑤ 12-07 复核：本机 9 个 `progress-*.sh` 只有 `progress-xhhk.sh` 带 `</dev/null`，其余 8 个全瞎
+（report-changes-in-detail 已崩，与预测一致）。**判失明用可复现的对照实验**，不要靠猜：
+`python progress_snapshot.py --board <板> </dev/null` 出完整指纹、`... <&-`（关闭 stdin）复现
+`PROG_ERROR kanban_list cli_OSError` + `WATCHDOG_ERROR OSError`，即坐实是监控件而非板上有事。
+⑥ **脚本自己吞了 OSError 会造 rc=0 假绿**：`progress_snapshot.py` 捕获异常后打 `PROG_ERROR` 行仍
+exit 0 ⇒ `progress-tracker.sh` 的 `PROG_ERROR progress_snapshot_invocation_failed` 分支永不触发、
+cron `jobs.json` 恒记 `last_status=ok`。所以失明只能靠读指纹正文发现，读 rc/last_status 一律无效
+（印证第 17 条）。
 27. **`claim` 会改写工作目录，但只在 dir/worktree 卡上可信**：`hermes kanban claim` 内部
     `resolve_workspace` 后打印 `Workspace: <path>` 并落库；`dir`/`worktree` 卡要拿它覆盖 caller 传的仓库根
     （worktree 卡在这一步才创建工作树，用仓库根派发＝改错仓；卡的 worktree 被清掉后更是必错）。
@@ -725,6 +726,8 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     `raw_decode`（从任意 `[` 起会把模型名 `group/glm5.3-flash[1m]` 误读成 `[1]`），且只接受 list/dict；
     `kanban-watchdog.py` 是单文件部署件（bootstrap 只拷这一个文件），必须内联同一函数，不能 import wf_common。
     测试脚本取卡号一律 `grep -oE 't_[0-9a-f]{8}' | head -1`。
+28b. **同一道关闭 stdin 的坑也打死了 progress 监控（2026-12-07 实测）**：网关在 11:43:21 被桌面端重启后（`gateway-exit-diag.log` 记 `gateway.start`，`console_window_attached: true`），cron 子进程的 stdin 变成无效句柄，`progress_snapshot.py:_spawn()` 与 `kanban-watchdog.py` 的 `subprocess.run` 都没带 `stdin=subprocess.DEVNULL` → 起 `hermes.exe` 抛 `OSError(9,'句柄无效。',None,6,None)` → 指纹恒为 `PROG_ERROR kanban_list cli_OSError` + `WATCHDOG_ERROR OSError`。**指纹恒定 = 只唤醒一次，之后监控全盲**（板上真变化不再改指纹）。判据/修法：`exec 0<&-; python progress_snapshot.py --board X` 复现，加 `< /dev/null` 即正常；两种修法任选其一——① 包装壳 exec 行加 `</dev/null`（本机唯一还正常的 `progress-xhhk.sh` 就是这么写的），② 脚本里补 `stdin=subprocess.DEVNULL`（已实测有效）。排查顺序：先比各板包装壳有无 `</dev/null`，再比 `monitor_last_output.txt` mtime，别先怀疑看板。
+
 29. **哨兵包装壳的 rc 必须如实透传，`return 0` 是假绿制造机**：`sentinel_tick.py` 曾注释“内部异常也返回 0，
     避免 cron 报警噪音”，结果 cron 每轮 ok、包装壳 `rc==0 才 touch` 的全局心跳照样刷新，而该板哨兵早已
     WinError 6 死掉——巡检假绿。现在 `return rc`：坏了就让 cron 报红，宁可吵也不要假绿。
@@ -766,11 +769,21 @@ kit 文档与聊天里习惯用的进度词，落库真名如下（写卡/查卡
     guards 全程 8–10 分钟），残留进程会继续跑；此时 `boards rm --delete` 会把测试自己的板删掉（后续断言全假红），
     `rm -rf .test-tmp` 报 `Device or resource busy`。规矩：长测试一律 `background=true, notify=true`；
     清理前 `ps -W | grep /usr/bin/bash` 确认无存活，看到 busy 就先杀进程再删，不要把 busy 报错当"删掉了"。
+39. **lane 的产物边界要自己核，别信"它在仓库里干活"**：`Write`/`Edit` 会**自动补齐父目录**，
+    派单 prompt 里路径写错一个字就在仓外长出一整棵空树，而 lane 自删会被沙箱（工作目录白名单 /
+    `..` 穿越检测 / 需审批的 `cmd rmdir`）全部挡住，随后带着残留静默结束。发现仓外可疑目录时：
+    `stat -c '%n | birth=%w'` 取**创建时刻**（mtime 会被后续写覆盖）→ 换算成本地时区后到
+    `~/.claude/projects/*/*.jsonl`（UTC 时间戳）按秒对齐 → 打印该时间窗的 `tool_use` 定到具体那次调用 →
+    `git show <commit>:<path>` 比对内容确认可丢弃 → 报"何时/谁/为什么/能否删"等用户拍板。
+    完整取证与预防清单见 `references/lane-artifact-forensics.md`。
 
 ## 参考资料
 
+- `references/dispatch-lane-triage.md` — 派单异常、运行中静默及收尾状态的分层取证。
 
-
+- `references/lane-artifact-forensics.md` — 仓外游离目录/文件的归因取证（Birth 取创建时刻 ·
+  UTC 对齐 claude 转录 · 自动建父目录残留的判据 · lane 自删被沙箱挡住的三种形态 · 派单路径预防），
+  怀疑 lane 写错地方或发现"没人建过"的目录时读它
 - `references/lifecycle-card-system.md` — 全生命周期卡体系设计（六段卡 · assignee 是路由键 /
 
   负责人由前缀派生 · 三态↔9 态映射 · 派发失败矩阵），要把卡从"只覆盖开发"扩到

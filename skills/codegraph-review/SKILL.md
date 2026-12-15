@@ -1,7 +1,7 @@
 ---
 name: codegraph-review
 description: "Use when 改代码前需评估波及面. 基于代码图谱的变更影响分析."
-version: 1.0.0
+version: 1.0.1
 platforms: [windows, linux, macos]
 ---
 
@@ -74,6 +74,7 @@ WHERE e.kind IN ('extends','implements');
 
 - `calls` 边只覆盖项目内方法；跨到平台 jar 的调用经字段注入统计
 - 图谱库若过期，运行图谱生成工具刷新后再查
+- 用图谱刷新 `AGENTS.md` 时，以 `codegraph status` 和 `files`/`nodes`/`edges` 实表交叉核对快照，不把 `project_metadata.index_files_discovered` 当成增量同步后的总数。用解决方案、项目文件和源码确认归属（按目录统计可能含 Java 参考和 Python 验证脚本）；SQL、测试属性计数另从源文件核验。保留部署工具维护的标记区，不把索引更新混同为工作流政策变更。
 - 修改高扇入文件前，务必把评估报告附在任务卡里
 
 ## 在工作流中的位置与配合

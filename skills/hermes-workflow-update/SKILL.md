@@ -1,7 +1,7 @@
 ---
 name: hermes-workflow-update
 description: Use when 说「更新工作流」或问全流程部署是否最新。同步或只读核查 .hermes/。
-version: 1.5.6
+version: 1.5.7
 platforms: [windows]
 metadata:
   hermes:
@@ -11,20 +11,20 @@ metadata:
 
 # Hermes 工作流更新技能（"更新工作流"）
 
-用户说"更新工作流"，即把 GitHub 云端套件最新版拉下来，**镜像同步**到当前项目 `.hermes/`（项目级工作流，加载项目后生效）。
+「更新工作流」按已确认的套件提交同步项目 `.hermes/`；要求最新版时核对远端，要求重部署当前本地改造时保留本地提交与远端的区别。项目级资产更新不等于全局配置或调度更新。
 首次部署（新机器/新项目从零装）见 `hermes-workflow-deploy` 技能；部署映射与套件结构的细节源是仓库根 `DEPLOY.md`。
 
 ## 触发词
 
-"更新工作流"、"同步工作流"、"刷新工作流"、"工作流更新"。
+“更新工作流”、“同步工作流”、“刷新工作流”、“重新部署全流程”。询问“部署了几个项目”或“是否最新”走只读审计；批量重部署先逐项冻结已核实的项目根，不按仓库简称或注册表条数猜目标。
 
 ## 核心原则
 
 1. **项目级**：所有套件内容只进当前项目 `.hermes/`，不往全局 home（SOUL.md / ~/.claude/agents/ / 全局 skills）部署。
-2. **镜像同步（彻底更新）**：源（GitHub 套件）删除的文件，项目里必须同步删除，不能残留。目录级「覆盖式镜像」（先只读预检确认有没有真删除，再决定要不要清空重建），单文件「覆盖」。
+2. **镜像同步**：按固定版本覆盖和新增套件资产。套件已退役的文件先列清单；只有删除获授权后才清理，且不清空映射目录。项目独有配置和运行数据不视为退役资产。
 3. **不误删项目独有内容**：`.hermes/` 根下项目运行时产生的文件（任务卡、追踪矩阵等）不在套件映射内，一律保留。
-4. **需用户拍板的动作，无答复 = 不动**：下列四类不属于「例行部署」，`clarify` 超时/未答一律视为**未同意**，保持现状并在报告里列出「待拍板 + 我的建议」：① `git push`；② 替换全局件（`HERMES_HOME/scripts/*`、全局 skills 副本）；③ 挂能自动派单/自动跑任务的 cron（会烧 token 且改行为）；④ 删目标侧文件（`--prune`）。理由：这四类的副作用不在项目内、不可从 `.hermes/` 备份回滚。
-   对应的**可自主做**的那一半：项目级镜像、单文件覆盖、项目独有行保留、校验与报告 —— 把这两类分开报，别把「需拍板」搵成「没做完」。
+4. **需用户拍板的动作，无答复 = 不动**：下列四类不属于「例行部署」，`clarify` 超时/未答一律视为**未同意**，保持现状并在报告里列出「待拍板 + 我的建议」：① `git push`；② 替换全局件（`HERMES_HOME/scripts/*`、全局 skills 副本）；③ 创建或修改自动派单/自动运行的 cron（含已注册任务的 prompt 与模型绑定）；④ 删目标侧文件（`--prune`）。理由：这四类的副作用不在项目内、不可从 `.hermes/` 备份回滚。
+   对应的**可自主做**的那一半：项目级镜像、单文件覆盖、项目独有行保留、校验与报告。用户给出模型配置并要求部署时，按角色落到获授权项目；不改主会话或 Claude Code 模型，不接通原本未排程的项目。若用户明确授权将附件配置应用到既有进度任务，只对确有漂移的任务按 ID 更新模型/供应方；保留周期、提示词、技能、包装壳、投递与启停状态，不借机重建任务。未授权修改调度时只报告差异。
 
 ### 只换工作流角色模型凭证
 
@@ -33,13 +33,7 @@ metadata:
 
 ## 套件源（单一事实源）
 
-**铁律：套件仓库只缓存在固定位置 `F:\Gitee.com\hermes-workflow-kit`，绝不 clone 进项目；更新 = git pull + 复制，不是 clone。**
-
-1. 本地缓存 `F:\Gitee.com\hermes-workflow-kit`（GitHub `git@github.com:angellcq/hermes-workflow-kit.git` 克隆）：
-   - 存在 → `git -C "F:/Gitee.com/hermes-workflow-kit" pull --ff-only`
-   - 不存在 → `git clone git@github.com:angellcq/hermes-workflow-kit.git "F:/Gitee.com/hermes-workflow-kit"`（SSH 失败换 `https://github.com/angellcq/hermes-workflow-kit.git`，再失败走 -local）
-2. 本地备份 `F:\Gitee.com\hermes-workflow-kit-local`（无远程，云端拉取失败兜底）。
-3. 都没有 → 报告缺失，不凭记忆重建。
+把用户指定或本机约定的正式套件仓设为 `SRC`；业务项目 `.hermes/` 和全局技能副本不能反充套件源。先用 `git -C "$SRC" status --short --branch`、`git -C "$SRC" rev-parse HEAD` 确认来源。要求最新远端时先比较两侧提交；要求部署本地改造时固定本地提交，检查映射路径无未提交改动，报告该版本是否已推送。只读审计不拉取合并；需要恢复缺失的正式仓时单独处理，绝不 clone 到业务项目里。
 
 ## 覆盖映射（套件 → 项目 .hermes/）
 
@@ -144,24 +138,23 @@ metadata:
 
 ## 执行步骤
 
-> **一条命令版（推荐）**：`bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目根> [--prune]`（本技能自带，已把下面 1-6 步连同三处硬化逻辑写完：备份 → 摘出项目独有 CHANGELOG 行 → tar 镜像 → `--prune` 删陈旧文件 → 单文件覆盖 → 独有行追加回 → 两列指标校验）。多个项目时 `for p in <项目...>; do bash skills/hermes-workflow-update/scripts/deploy-one-project.sh "$p" --prune; done`。手工步骤如下（想逐步确认时用）。
+> **一条命令版（已有 `.hermes/`）**：`SRC="$SRC" bash "$SRC/skills/hermes-workflow-update/scripts/deploy-one-project.sh" "$PROJ"`。默认只新增和覆盖；预检列明陈旧文件并获删除授权后才加 `--prune`。多项目逐个核实仓库根和 `.hermes/`：没有资产目录的项目走首次项目级安装，不调用仅接受已部署项目的更新脚本。首次安装的验收用目标脚本与显式项目注册表（`pipeline.py --projects-config <项目>/.hermes/config/projects.yaml --project <名称> --dry-run --only-analyze --report-dir <临时目录>`），以免误读全局注册表；未获接线授权不建板、不挂 cron。
 
-1. **拉最新**：`git -C "F:/Gitee.com/hermes-workflow-kit" pull --ff-only`。
-   > 本机有未推送提交时 ff-only 必失败 —— 见「坑」里 `fetch + 两侧比对 + merge` 的顺序，**别 reset、别丢本机提交**。本地提交就是待部署的新版本时，直接跳过 pull 用本地树作为 SRC（并在报告里写明未推）。
-2. **只读预检（先做，不改任何东西）**：
+1. **固定部署版本**：按「套件源」确认 `SRC` 和提交。仅在要求部署远端最新版且可快进时执行 `git -C "$SRC" pull --ff-only`；本地领先不等于已分叉，若两侧均有独有提交，不擅自合并、重置或覆盖本地变更。
+2. **只读预检（先做，不改任何东西）**：逐项目核实实际路径、Git 跟踪/忽略策略、现有板与运行时绑定；记录业务工作区和调度设置的基线。按映射列出将覆盖的资产，识别需保留的项目配置及局部 CHANGELOG。写入前逐项目备份覆盖范围；配置与备份放在项目外的受限目录。涉及角色模型配置，按 [角色模型重部署与验收](references/role-model-redeploy.md) 执行，只改已获授权的键。
    ```bash
    # 目标里「套件已无」的陈旧文件（决定是否真需要删东西）
    diff -rq "PROJ/.hermes/$d" "SRC/$d" | grep "^Only in PROJ"
    # 套件本区间是否真删过文件
    git -C "$SRC" diff --diff-filter=D --name-only <旧版本tag/commit>..HEAD
    ```
-   两者皆空 → 本次是**纯新增/覆盖**，不需要删任何东西（本项目历次更新皆如此：v4.4→v4.5.2 区间套件未删除任何文件）。
+   对照两份差集识别真正退役的套件文件；`Only in PROJ` 本身不代表该删。没有确认退役且获授权的文件时，只新增和覆盖。
 3. **目录级镜像（用 tar 管道，不要 rm -rf + cp -r）**：
    ```bash
    tar -c --exclude=__pycache__ -C "$SRC" Hermes模板库 skills config scripts 通用角色库 | tar -x -C "PROJ/.hermes"
    ```
    同路径解包即覆盖、源新增文件自动落地、`--exclude` 顺手挡掉源码仓的 `__pycache__`，且**天然幂等**（重跑无副作用）。
-   > 为什么不用清空重建：`rm -rf "PROJ/.hermes/<目录>"` 会被 Hermes 安全层判为破坏性操作并**阻塞等用户确认**（超时即视为未同意、命令不执行）；tar 管道在实测中正常放行。若用户明确要求"删源即删目标"才需要 `rm -rf`，那时用 `clarify` 先拿到同意。
+   > 不清空重建：目录里可能同存套件文件与项目配置。确需移除旧资产时，先确认具体文件清单与授权，再按清单移除；不要用整目录清空代替白名单。
 
 3b. **套件内移动/删除资产时，tar 不会替你删目标旧副本 —— 必须显式清理**。`tar -x` 只覆盖同名路径、新增新文件，**目标里源已经没有的文件一律留着**。
    <!-- v5.0-P8 --> v5.0 实例：5 个 C 级角色移入 `通用角色库/deprecated/` 后，目标顶层还留 5 个陈旧 md，`agent-bridge.sh roles` / agent 扫描就数出 16 个（v5.0 正确值是 **10** 个 `cc-*.md`），「角色库加载 N 个」断言直接假红。做法：`--prune` 模式按目录比对找 `Only in PROJ` 的文件逐个 `rm -f`（**逐个具体文件，不整目录 rm -rf，前者能过安全层后者会被拦**），如 `rm -f "PROJ/.hermes/通用角色库/<旧角色名>.md"`（deprecated/ 子目录里的副本保留，顶层同名副本删掉）；清理后数量断言才与源一致（`ls *.md | wc -l` = 10）。
@@ -181,9 +174,9 @@ metadata:
    done
    # 单文件用 md5 对齐（制度层/UASGE/说明），角色数用 ls *.md | wc -l，废弃数数 deprecated/
    ```
-   通过标准：**两列全 0**、单文件 md5 一致、角色数与源一致。
-6. **报告**：列出本次更新版本号、新增/删除文件、与 GitHub 不一致的映射（去下划线、不部署清单），以及「项目 `.hermes/` 只是留档、全局件才是运行时生效源」这层不对称。
-   <!-- v5.0-P8 --> 7. **更新后接线自检（必做收尾）**：更新完跑
+   通过标准：源映射文件无缺失、内容一致，角色数与源一致；另列保留的项目配置、运行物与局部 CHANGELOG，不要求删除这些项。不要只解析两列摘要或相信脚本退出码：以固定提交的 `git ls-files -z` 生成映射逐文件回读，分别列缺失、内容不同和预期本地文件。仅对文字资产确认 CRLF/LF 差异时才归一化，审批摘要与发布产物始终核对原始字节。
+6. **报告**：逐项目列出源提交、项目资产验收、保留的本地配置及运行时接线状态。备份并比对项目自己的 `wf.env` 与 `projects.yaml`；若源有同名文件且内容不同，先保护项目值，不依赖镜像脚本自动保留。项目脚本可能被现有包装壳直接执行，但已注册 cron 的 prompt、provider 和 model 不随文件覆盖更新；角色模型核对按 `agent-workflow-verification` 分开验证。
+   **更新后接线自检**：已有看板与调度的项目运行以下只读检查；对仅部署资产的项目确认未新增接线，不把缺板/缺 cron 判成镜像失败，也不为跑绿而建板：
    ```bash
    K=<kit根>/scripts
    bash "$K"/bootstrap-machine.sh --check --project <项目根> --board <板名>
@@ -193,7 +186,7 @@ metadata:
 7. **全局件同步（只在用户明确同意后做，属核心原则 4 第②类）**。顺序固定，不可跳步：
 
    ```bash
-   G="$LOCALAPPDATA/hermes"; K="F:/Gitee.com/hermes-workflow-kit"; BAK="$TMPDIR/sync-<版本>"
+   G="$LOCALAPPDATA/hermes"; K="D:/MyCode/hermes-workflow-kit"; BAK="$TMPDIR/sync-<版本>"
    D="$G"/skills"/devops"   # 全局 devops 技能目录
    # ① 先比「文件清单」，不要只比 SKILL.md 内容 —— 两侧可能是不同血缘，各有对方没有的 references
    find "$D/<技能>" -type f | sed "s|.*/<技能>/||" | sort
@@ -219,18 +212,18 @@ metadata:
 - **`rm -rf` 会被安全层拦住**：批量 `rm -rf PROJ/.hermes/<映射目录>` 触发破坏性操作确认，超时 5 分钟即"未获同意"（命令根本没跑）。镜像用上面的 tar 管道，不要用清空重建。
 - **备份要加 `--force-local`**：MSYS/git-bash 下 `tar -czf "C:\...\x.tgz"` 会把 `C:` 当远程主机名报 `Cannot connect to C: resolve failed`；用 `tar --force-local -czf` 或写成 `$LOCALAPPDATA/Temp/...` 正斜杠路径。更新前先备份 `PROJ/.hermes` 是好习惯（本次 8 个项目共 ~2.4MB）。
 - **非 git 项目**：跳过 .gitignore 追加步骤（1688 项目即如此），报告里注明"非 git 仓、无需忽略"即可，不算遗漏。
-- **缓存仓不是只读的：`pull --ff-only` 会因本机未推送提交失败**。用户说「获取最新代码」时，缓存仓 `F:\Gitee.com\hermes-workflow-kit` 常自带未推送的本地提交（本机改套件后忘了 push）。顺序：`git fetch origin` → `git log --oneline origin/main..HEAD`（本机 ahead）与 `HEAD..origin/main`（将进来）各看一遍 → 两侧都非空即已分叉，**用 `git merge origin/main --no-edit`，不要 ff-only、不要 reset、不要丢弃本机提交**。
+- **用双向提交差区分本地领先与真正分叉**：`git fetch origin` 后分别看 `git log --oneline origin/main..HEAD` 和 `git log --oneline HEAD..origin/main`。两侧均有独有提交才是分叉；单纯本地领先不需要 merge。分叉时保留本地提交，报告两侧差异并确认整合方式，不用 reset 冒充更新。
 - **冲突必然出现在两侧都改过的同一批文档**（CHANGELOG / README / DEPLOY / skills 下的 SKILL.md），逐个 `git diff HEAD...origin/main -- <file>` 看清远端到底改了什么再定口径，别无脑取一侧。既定口径：**架构取向取本机**（v4.4 起套件已项目级部署化：`$SRC`/`$PROJ/.hermes/`），**新内容取远端**（看板机制说明书、watchdog 等新能力），CHANGELOG 两版条目都保留、按版本倒序排。
 - **合并后核对内部引用是否因重新编号而失效**：本机把 DEPLOY.md 的步骤重编号后，远端留下的 `详见 DEPLOY.md §7` 之类引用会指错地方；`grep -rn 'DEPLOY.md §\|§[0-9]' skills/*/SKILL.md` 逐个改成小节名（如「DEPLOY.md『三、部署步骤』第 4 步」）。
 - **改完先跑 `bash tests/run_tests.sh`**（合并可能吞掉本地语义）；套件自带测试用例里 `cmd | grep -q` 在输出超管道缓冲（MSYS 实测约 4KB）时 grep 提前退出、上游收 SIGPIPE，会被误报成用例失败——写测试要先 `VAR=$(cmd)` 捕获再 `echo "$VAR" | grep -q`。
-- **git 路径**：git/rsync 等原生 Windows 程序不认 `/f/...`（MSYS 不转换），必须写 `F:/Gitee.com/...`；bash 内建（ls/cp/cd/rm）两者都行。
+- **git 路径**：git/rsync 等原生 Windows 程序不认 `/f/...`（MSYS 不转换），必须写 `D:/MyCode/...`；bash 内建（ls/cp/cd/rm）两者都行。
 - **中文路径**：git-bash 下 `cp -r`/`tar` 对中文目录正常，双引号包住即可。
 - **保留映射目录内的项目独有文件**：更新前先用 `diff -rq` 看过一遍（见步骤 2）；只有确认有项目独有内容时才需要迁出，且**绝不动 `.hermes/` 根下的任务卡/`tasks/`/`tools/`/`AGENTS.md`**（不在映射内）。
 - **主人格已合并**：`Hermes_主人格.md` 已从套件删除，其内容（价值观/沟通纪律/边界红线/铁律）已并入 `Hermes_制度层.md` §九，本技能不再处理主人格。
-- **项目 `.hermes/skills/` 不是技能生效源（2026-10 实测分叉）**：`config.yaml` 里 `skills.external_dirs: []`，agent 与 cron 加载的是**全局 profile 副本**（如 `~/AppData/Local/hermes/skills/devops/kanban-executor/`）。项目副本可能远新于全局（实测 hljjt 项目 kanban-executor v1.1.0 vs 全局 v1.0.0，差 362 行；project-workflow 同样落后）。**同步项目 `.hermes/` 只等于留档，运行时文本不变**——报告里必须点明这层不对称，并让用户定口径（既定约定是资产只进项目、不往全局部署）。
+- **区分项目脚本、按路径读取的项目资产与 Agent 自动加载的技能**：核对当前 profile 的技能搜索路径和任务的实际入口。项目副本可以由项目入口直接读到，但覆盖它不会更新另行加载的全局技能，也不会刷新已注册任务的内联提示词。
 - **全局心跳文件是 0 字节，别 `json.load` 它**：哨兵壳成功时只 `touch "$HERMES_HOME/logs/sentinel_state.json"` 当 mtime 心跳，文件内容为空 → `json.load` 直接 `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`。判哨兵活否读**项目侧** `<项目>/.hermes/logs/sentinel_state.json` 的 `updated_at`/`last_tick` 与 `logs/tick.log` 的 mtime，对照 `WF_POLL_SECONDS`（缺省 300s）判断是否在跳。
 - **`$HERMES_HOME/scripts/` 里只有 `kanban-watchdog.py` ≠ 哨兵断线**：`bootstrap-machine.sh` 生成的 `sentinel-<板>.sh` 壳会 `cd "<项目>/.hermes"` 后跑**项目侧** `scripts/sentinel_tick.py`，套件其余脚本（`bootstrap-machine.sh`/`dispatch-lane.sh`/`wf_common.py`/`sentinel_tick.py`…）本就不必进全局。判活标准 = `cron/jobs.json` 里该板 job 的 `script` 有对应壳 + 项目 `logs/sentinel_state.json` 在刷 + `bootstrap --check` 报「cron sentinel-<板> 已挂」，不是全局 scripts 的文件数。
-- **cron `monitor_script` 读 `HERMES_HOME/scripts/`**：项目 `.hermes/scripts/kanban-watchdog.py` 与 `~/AppData/Local/hermes/scripts/` 同名副本必须 md5 一致才算生效（`hermes cron list` 看不到脚本路径，要读 `cron/jobs.json` 的 `monitor_script` 字段）。另 cron 的 `prompt` 是内联文本、不含指纹信号全集，套件新增信号（如 v4.5.3 的 `BRIDGE_LANE_DONE`）不会自动进巡检口径，需单独更新 cron。
+- **按已注册的 `monitor_script` 追到实际执行文件**：`hermes cron list` 可确认监控入口；必要时从当前 profile 的 `cron/jobs.json` 读取该 job 的 `monitor_script`。先定位 `$HERMES_HOME/scripts/` 下的入口，再检查包装壳指向的项目脚本及板名；不要用同名副本的哈希替代实际路由核验。
 - **`CHANGELOG.md` 常被项目追加本地记录**：映射表写「覆盖」但**直接 `cp` 会丢项目记录**。判定方式用**行集合差**，不要用区间 diff（新版在头部插入两节，区间 diff 会误报几十行差异）。⚠ 纯 `comm -13` 有两个实测误判（v5.0 部署 6 项目时各被灌进 5 行垃圾、每部署一次多叠一层段标题）：
   1. **套件改写过的旧措辞**不在新文件里 → 被当成"项目独有行"搬到末尾。必须再减掉套件 CHANGELOG 的**历史行**（`git -C "$SRC" log -p --format= -- CHANGELOG.md | sed -n 's/^[+-]//p'`）。
   2. **上次部署自己追加的 `## 项目局部记录（部署时保留）` 段**会被再算一遍。比较前先 `awk` 把该段从正文摘出来（`/^## 项目局部记录（部署时保留）$/{f=1;next} f`），比较后再并回去。
@@ -240,9 +233,9 @@ metadata:
   有独有行时：覆盖后追加回文件末尾（加一行 `## 项目局部记录（部署时保留）` 小标题，避免被误读成套件条目），并按行集合复验行数与存储前一致。回归测试：`tests/test_deploy_changelog.sh`（C1–C4）。
 - **盘符写错会让 tar 静默失败/建空目录**：本机同时存在 `D:/kkgit.yyrd.com/...` 与一个旧的 `F:/kkgit.yyrd.com/...`，路径写错时 tar 报错被 `2>/dev/null` 吞掉或建出空目录，要到校验阶段（`find ... | wc -l` = 0）才暴露。规矩：脚本第一步 `test -d "$PROJ/.hermes" || exit 2`，并在报告里写清实际部署的项目路径。
 - **下划线映射**：套件 `Hermes_制度层.md` 项目里去下划线，因项目已有此命名且 AGENTS.md §7 引用 `.hermes/Hermes制度层.md`。若用户改 GitHub 统一命名，需同步改此处映射与 AGENTS.md §7 引用。
-- **多项目批量更新**：一次更多个项目时，逐项目备份（`tar --force-local -czf`）→ tar 管道镜像 → 逐项目 `diff -rq` 校验 → 汇总表输出。校验通过标准：映射内文件与源**逐字节一致**、文件数只增不减（增 = 新能力，如 v4.5 引入的 `scripts/kanban-watchdog.py` 与 kanban-executor 下的看板机制说明书）。
+- **多项目批量更新**：每个项目分别记录备份 → 镜像 → 配置 → 回读结果；汇总按冻结的项目清单去重计数。将“资产已部署”“角色配置已核验”“已接线/已排程”分列，不能用任一层的通过代替另一层。
 - <!-- v5.0-P8 --> **原生程序路径用盘符正斜杠**：给 git/python/hermes.exe 传参必须 `C:/x/y`，`/c/x/y` 会 `cannot change to`；详见 `hermes-workflow-deploy` §1 第 5 条。
-- <!-- v5.0-P8 --> **本技能 `scripts/` 目录**：`deploy-one-project.sh` 支持环境变量 `SRC` 覆盖套件源路径（缺省 `F:/Gitee.com/hermes-workflow-kit`），无其他硬编码本机路径；换机时 `SRC=<新路径> bash deploy-one-project.sh ...` 即可。
-- **本机套件源就在 `F:/Gitee.com/hermes-workflow-kit`（`D:/MyCode/hermes-workflow-kit` 是历史位置，已不存在）**：漏传 `SRC` 时脚本第一步就 `✗ 套件源 F:/Gitee.com/hermes-workflow-kit 不存在` 退出（这是好事，别当脚本坏了）。批量更新一律写成 `SRC=D:/MyCode/hermes-workflow-kit bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目> --prune`。
+- <!-- v5.0-P8 --> **本技能 `scripts/` 目录**：`deploy-one-project.sh` **不写死任何盘符/路径**。省略 `SRC` 时按脚本自身位置自识套件仓库根（`BASH_SOURCE` 上溯三级），自识要过三重特征——上溯三级是 git 工作树、存在套件独有的 `Hermes_制度层.md`（带下划线；项目镜像里已改名 `Hermes制度层.md`）、配了 remote 时其名含 `hermes-workflow-kit`。任一不过就退出 2，要求显式传 `SRC`。
+- **迁移/换机不用改脚本**：套件整体搬到新盘后，只要脚本还在 `<kit>/skills/hermes-workflow-update/scripts/` 下，自识即命中；搬散了、或想指向另一份 clone，就写 `SRC=<kit 仓库根> bash skills/hermes-workflow-update/scripts/deploy-one-project.sh <项目> --prune`。**别拿项目 `.hermes/skills/...` 里的副本当源**：那里 `Hermes_制度层.md` 已改名、也不是 git 仓库，脚本会拒绝（这是设计，不是脚本坏了）。
 - **旧版脚本会在项目 CHANGELOG 尾部留一个「空局部段」**：历史上被 `comm -13` 误判的残留表现是文件末尾只剩 `---` + `## 项目局部记录（部署时保留）` + 一行套件历史标题，此时项目 `CHANGELOG.md` 的 md5 与套件源**不相等**（新版脚本本身幂等，连跑两次 md5 稳定）。处置：核对正文是套件正文前缀后直接 `cp "$SRC/CHANGELOG.md"` 覆盖，复验 7 个项目 md5 与套件一致、`grep -c 项目局部记录` = 0。
 - **跑 `tests/run_tests.sh` 必须后台跑，且先清测试板**：本机 `hermes` CLI 单次调用约 10s（不是注释里写的 2-4s），第 10 步派单守卫单跑约 8-10 分钟、整个套件 20 分钟起，前台跑会被工具超时打断；被打断的那一轮会把测试板 `kit-p2-selftest-guards` 留成 **archived**（`boards rm` 默认归档不删卡），下一轮 `hermes kanban create` 按标题返回那张**归档卡**，B5 于是报 `cannot claim ... status=archived` 假红。处置：重跑前 `hermes kanban boards rm kit-p2-selftest-guards --delete`，然后后台跑 `tests/test_dispatch_guards.sh` 并轮询日志。判断真假红只看 `═══ 结果：N 通过 / M 失败 ═══` 尾行，不要用 grep 的退出码当结论。
