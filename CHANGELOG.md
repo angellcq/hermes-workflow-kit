@@ -9,7 +9,22 @@
 - PRD 确认前核查目标仓库与验证环境，集中提交需用户决策的问题，并明确选择 A（概要设计、详细设计分开）或 B（一份短设计）。
 - `hermes_roles.py design` / `design-review` 新增 `short` 阶段，绑定用户确认的 PRD 字节；A 保留现有 CLI 参数。短设计必须独立评审后才能拆卡。
 - 范围内的设计与验收问题由对应角色返修、独立复验，最多两轮。真实阻塞及敏感项不上报为通过；合入、清理仍单独授权。
-- 回灌运行时全局层独有经验：`kanban-executor` §5 看板排空（`Get-CimInstance` 抓造卡进程、孤儿 shell 复杀、等 60 秒再归档、`ls --json` 裸数组、板目录≠注册板）；`project-workflow` 补「字段扩展默认保留原写库行为」「催进度不空转」两条；`hermes-workflow-update` 补「只换工作流角色模型凭证」「只读盘点」「只读检查工作流进度」三节与带 `FETCH_HEAD` 校验的只读核查，并修正「套件源已迁到 D:/MyCode」的错误坑文案。
+- 回灌运行时全局层独有经验：`kanban-executor` §5 看板排空（`Get-CimInstance` 抓造卡进程、孤儿 shell 复杀、等 60 秒再归档、`ls --json` 裸数组、板目录≠注册板）；`project-workflow` 补「字段扩展默认保留原写库行为」「催进度不空转」两条；`hermes-workflow-update` 补「只换工作流角色模型凭证」「只读盘点」「只读检查工作流进度」三节与带 `FETCH_HEAD` 校验的只读核查，并修正「套件源已迁到 D:/MyCode」的错误坑文案（口径后在上一节再次修正：脚本不再写死任何盘符）。
+
+---
+
+## 未发布 — 全局技能回灌与 7 项目重部署（2026-12-09）
+
+- **S5 重复块修复**：`skills/project-workflow/SKILL.md` 的「检查点驱动 / 状态机 / 进度预警」三行在 S5 段重复出现两次（合并残留），删除第二处。版本 1.2.0 → 1.3.0。
+- **全局技能回灌套件**（HOME 运行时副本领先套件，按「全局超前先回灌」规则反向合并，逐份核对后取 HOME 版为准）：
+  - `kanban-executor` 1.2.0 → 1.3.3：纠正 `--initial-status running` 占位口径（无认领锁的 running 会被回收，改用 `todo` 正常等待态）、`complete` 需 `--result` 证据、零产出失败一律交 Claude Code 不接管编码、`ASSIGNEE_DRIFT` 先查入库再改派、卡超时/补账真实态核对；新增 `references/dispatch-lane-triage.md`、`references/lane-artifact-forensics.md`、`skills/kanban-executor/scripts/kanban_done_audit.py`。
+  - `hermes-workflow-update` 1.5.3 → 1.5.4：SRC 抽象（不再硬编码 `F:` 盘）、双向提交差区分本地领先与分叉、退役文件清单+授权才删、角色模型重部署分列汇报；新增 `references/role-model-redeploy.md`。
+  - `project-workflow`：补齐三步取证、S7 已合入分支收尾删除、桌面进度面板口径等 21 行；新增 3 个 references（`agent-lane-zero-output-triage` / `dm-sql-probe-package` / `paired-regression-probe`）。
+  - `codegraph-review` 1.0.0 → 1.0.1：补「图谱刷新 AGENTS.md 时以 `codegraph status` 与 `files`/`nodes`/`edges` 实表交叉核对」一行。
+- **文档口径修正**：`README.md` 模板库列表补 12/13/14 项、角色数改「10 个在用 + `deprecated/` 6 个已废弃」；`DEPLOY.md` 去掉 `F:\Gitee.com` 硬编码（改 `D:/MyCode/hermes-workflow-kit` 与本机事实源一致），§四接线入口由 `§7 追加` 改为 `BEGIN/END 标记段整段替换` 并同步 22 行权威文本（含模板 14、设计路线 A/B、10+6 角色）。
+- **部署**：7 个已部署项目（`Hermes_Update` / `hljjt_hcgccloud` / `jt-business-partner---mcp` / `jt-dream-database` / `north-pure-synchronous-web-end` / `tunnel-management` / `ys-beichun`）重新镜像，5 目录 `目标多余=0 内容不一致=0`，`wf.env` 逐份保留未覆盖；6 个项目 AGENTS.md 注入段同步为权威 22 行。
+- **角色模型配置**：附件（hm-design=group/k3.1、hm-design-review=group/deepseek、hm-progress=group/qwen、hm-verify=group/deepseek，base 均 `127.0.0.1:3425/v1`）与本机 `wf.env` + 4 个 key 文件逐字符一致，零改动；四角色实活探针均 HTTP 200。
+- **修 `card-sentinel.py` 熔断落卡失败**（kit 自测 S5 暴露的真实缺陷，非本次改动引入）：`block_fused()` 把 `--kind needs_input` 放在 reason 之前，而 `hermes kanban block` 的 reason 是 `nargs='*'` 位置参数 → `unrecognized arguments`，熔断只打印 `SKIP fused`、卡仍停在 ready（正式环境等价于熔断不生效、失败卡无限重派）。改为 `block <tid> "reason" --kind needs_input`，`kanban-executor` 命令表同步纠正并记录该 argparse 顺序约束。7 项目 `.hermes/scripts/card-sentinel.py` 与两份 HOME 技能副本同步（8 处 md5 一致）。
 
 ## v5.0-P20 后续修复（2026-12-08）— Claude Code 派发沿用默认模型
 

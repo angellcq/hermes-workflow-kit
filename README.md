@@ -59,8 +59,8 @@ bash tests/run_tests.sh
 | 路径 | 内容 | 事实源职责 |
 |------|------|-----------|
 | `Hermes_制度层.md` | 制度层：人格内核（价值观/沟通纪律/边界红线/铁律）+ 七阶段流程 + 委派规范 + 军规 | 人格内核、流程与协议唯一源 |
-| `Hermes模板库/` | 01-10 文档模板 + 编码规范_跨语言.md | 编码规范唯一源 |
-| `通用角色库/` + `通用角色库说明.md` | 16 角色定义与清单 | **角色清单唯一源**（agent-bridge.sh 动态扫描自动同步） |
+| `Hermes模板库/` | 00 索引 / 01 PRD / 02 HLD / 03 DD / 04 任务卡 / 05 会议纪要 / 06 进度报告 / 07 交付验证报告 / 08 看板卡片 / 09 移交 / 10 版本记录 / 12 验收卡 / 13 收尾卡 / 14 短设计 + 编码规范_跨语言.md | 编码规范唯一源 |
+| `通用角色库/` + `通用角色库说明.md` | 10 个在用角色定义 + 清单（另有 `deprecated/` 6 个已废弃） | **角色清单唯一源**（agent-bridge.sh 动态扫描自动同步） |
 | `skills/` | project-workflow / kanban-executor / codegraph-review / agent-bridge / autonomous-delivery / cross-language / hermes-workflow-deploy / hermes-workflow-update | 技能入口 |
 | `skills/hermes-workflow-deploy/` | 换机/新项目部署 runbook（bootstrap 探测 → 六步部署 → 验收四件套 → 回滚） | 部署技能入口 |
 | `skills/hermes-workflow-update/` | 已部署项目的日常更新（镜像同步 + 显式清理陈旧文件 + 更新后接线自检） | 更新技能入口 |

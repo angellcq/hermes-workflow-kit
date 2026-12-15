@@ -7,8 +7,8 @@
 套件内容只进目标项目根目录的 `.hermes/`，**不部署到 Hermes 全局 home**。打开该项目、加载 `.hermes/` 后工作流才生效。
 
 设：
-- `SRC` = 套件本地缓存（`F:\Gitee.com\hermes-workflow-kit`，GitHub `git@github.com:angellcq/hermes-workflow-kit.git` 的克隆）
-- `PROJ` = 目标项目根（如 `F:\Gitee.com\jt-dream-database`）
+- `SRC` = 套件本地仓（本机事实源 `D:/MyCode/hermes-workflow-kit`；别处部署时显式指定，不要依赖脚本缺省路径）
+- `PROJ` = 目标项目根（如 `D:/MyCode/jt-dream-database`）
 
 ## 二、部署映射
 
@@ -53,8 +53,8 @@ bash "$SRC/scripts/install-claude-agents.sh"          # 装到 ~/.claude/agents/
 ## 四、部署步骤
 
 ```bash
-SRC="F:/Gitee.com/hermes-workflow-kit"
-PROJ="F:/Gitee.com/<你的项目>"
+SRC="D:/MyCode/hermes-workflow-kit"
+PROJ="D:/MyCode/<你的项目>"
 
 # ═══ 1. 建 .hermes 目录 ═══
 mkdir -p "$PROJ/.hermes"
@@ -134,26 +134,37 @@ WF_HERMES_DESIGN_BASE_URL=
 - **设计与评审共用配置边界**：两者缺省只读项目的 `.hermes/config/wf.env`；从套件源目录调用须显式将 `WF_ENV_FILE` 指向该项目内的文件，真实路径解析出项目外（含符号链接）一律拒绝。配置不全拒绝出网，调用失败报 rc=2 和 JSON 错误码，不静默回退。密钥只走 `WF_HERMES_DESIGN_API_KEY` / `WF_HERMES_DESIGN_REVIEW_API_KEY` 环境变量或对应 `WF_HERMES_DESIGN_KEY_FILE` / `WF_HERMES_DESIGN_REVIEW_KEY_FILE` 指定的 Git 忽略本地文件（相对项目根解析），不进 wf.env、任务卡、Git、命令行或日志。存量部署不自动启用。
 - 不修改主会话或 Claude Code 模型配置；API Key 不进入 wf.env、任务卡或 Git。
 
-## 四、接线入口：项目根 AGENTS.md 追加 §7
+## 四、接线入口：项目根 AGENTS.md 的标记段（原 §7）
 
-- 项目**已有** `AGENTS.md` → 只追加 §7 入口，不动原文。追加前 `grep -n "Hermes 开发工作流" "$PROJ/AGENTS.md"` 防重复。
-- 项目**无** `AGENTS.md` → 新建，内容即下方 §7 文本。
+- 项目**已有** `AGENTS.md` → 用 `<!-- BEGIN hermes-workflow-kit -->` / `<!-- END hermes-workflow-kit -->` 标记段整段替换，不动段外原文。
+- 项目**无** `AGENTS.md` → 新建，内容即下方标记段。
 
-§7 入口文本（原样追加）：
+标记段文本（权威源：Hermes home 目录下的 workflow-kit-deploy 技能脚本 `agents_block()` 输出；kit 仓内不含该脚本，改口径时两处同步）：
 
 ```
-## 7. Hermes 开发工作流（按需启用）
+<!-- BEGIN hermes-workflow-kit（由 workflow-kit-deploy 维护，勿手改本段） -->
+## Hermes 开发工作流（按需启用）
 
-本项目配套了结构化交付工作流（七阶段：澄清→PRD→HLD/DD→拆卡派发→跟踪→验证→归档），资产在 `.hermes/`：
+本项目配套了结构化交付工作流（七阶段：澄清 → PRD → 设计（HLD/DD 或短设计）→ 拆卡派发 → 跟踪 → 验证 → 归档），资产在 `.hermes/`：
 
-- **制度层**：`.hermes/Hermes制度层.md`（人格内核、七阶段流程、准入准出、派发规则、协商触发、编码委派规范）
-- **模板库**：`.hermes/Hermes模板库/`（01 PRD / 02 HLD / 03 DD / 04 任务卡 / 05 会议纪要 / 06 进度报告 / 07 交付验证报告 / 08 看板卡片）
+- **制度层**：`.hermes/Hermes制度层.md`（七阶段准入准出、任务拆解派发、进度跟踪、协商触发、编码委派规范、Agent 十条军规）
+- **模板库**：`.hermes/Hermes模板库/`（00 索引 / 01 PRD / 02 HLD / 03 DD / 04 任务卡 / 05 会议纪要 / 06 进度报告 / 07 交付验证报告 / 08 看板卡片 / 09 移交 / 10 版本记录 / 14 短设计 + 编码规范_跨语言）
+- **通用角色库**：`.hermes/通用角色库/`（10 个在用 + 6 个已废弃 `deprecated/`，agent-bridge 动态扫描的事实源）
+- **技能与脚本**：`.hermes/skills/`、`.hermes/scripts/`（agent-bridge.sh / pipeline.py / cross-language.sh / design_runner.py / design_review_runner.py）
 
-**适用判定**：查询、单点修复、改配置等快任务直接执行，不走流程；单模块功能裁剪走（澄清→任务卡→执行→验证）；仅多任务交付、需求有歧义或需合规追溯时才启用完整流程——启用时先读 `.hermes/Hermes制度层.md`，产出结构化文档前先读对应模板全文。用户说"走全流程"时强制启用，说"直接改"时强制跳过。
+**取用路由**：以 `.hermes/Hermes制度层.md` §〇「资产路由表」为准——产文档前先读对应模板全文，按章节填写，定稿删除 `【】` 占位符与 `> 💡` 指引。
 
-**项目红线优先**：本文件已有章节的技术事实与本节工作流冲突时，技术事实优先。
+**设计路线**：每份 PRD 必须由用户明确选 **A（独立 HLD → 独立 DD）** 或 **B（一份合并短设计）**；未确认路线不得进入 S3、建卡或派单。
+
+**适用判定**：查询、单点修复、改配置等快任务直接执行，不走流程；单模块功能裁剪走（澄清 → 任务卡 → 执行 → 验证）；仅多任务交付、需求有歧义或需合规追溯时才启用完整七阶段。用户说"走全流程"时强制启用，说"直接改"时强制跳过。
+
+**脚本调用（项目内定位）**：跑 kit 脚本时先 `cd .hermes`，并显式给环境变量，例如
+`CLAUDE_AGENTS_DIR="$PWD/通用角色库" bash scripts/agent-bridge.sh roles`、
+`HERMES_PROJECTS_YAML="$PWD/config/projects.yaml" python scripts/pipeline.py --project <名> --task "..." --dry-run`。
+
+**项目红线优先**：本文件其他章节的技术事实与本节工作流冲突时，技术事实优先。
+<!-- END hermes-workflow-kit -->
 ```
-
 ## 五、忽略 .hermes/（个人工具不进项目 git）
 
 `.hermes/` 是个人工具，不进项目 git 版本库。若 `PROJ/.git` 存在：

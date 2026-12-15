@@ -17,8 +17,6 @@
 
 `hm-*` 均为逻辑角色，不注册真实 profile。`cx-*` 已废止；哨兵与派单器只接受 `cc-*`。
 
-`hm-design` 补充口径（S3 草稿子进程，可选）：HLD/DD 卡的 Owner 仍是 Hermes 主会话；独立纯文本子进程（`hermes_roles.py design` → `scripts/design_runner.py`）只把模型返回的文本落成 `<项目>/.hermes/design-drafts/` 草稿——它没有卡、没有 assignee、不进派单链路（无 claim/complete/archive）。A 路线的 DD 起草前必须有已批准的 HLD 文件 + 精确 SHA256（子进程在出网前校验，不符拒绝）；批准权限见 `project-workflow` S3。B 路线使用合并短设计，不伪造 HLD 或 HLD 批准记录。三键 `WF_HERMES_DESIGN_MODEL/PROVIDER/BASE_URL` 成组显式配置才启用，未配置/半配置一律失败关闭，**不支持 inherit-main**；主会话保留 PRD 证据准备、人类决策、正式发布与 S4。§7 的「不用 subagent 做需求/概设/详设」指**决策权**不外移——草稿子进程不做任何决策，只产出待审文本。
-
 单一事实源：卡面负责人手填 = 迟早与 assignee 打架。
 
 ## 2. 阶段码与卡清单（标准 Tier 2）
@@ -29,11 +27,10 @@ ID 规范 `T-<模块>-<阶段码>-<序号>`，阶段码：`AN` 分析 / `HLD` �
 |---|---|---|---|---|---|
 | 需求分析 | `AN-1` 澄清+冻结歧义清单 | Hermes 主会话 | `hm-analysis` | 无 | PRD + 追踪矩阵（US↔设计↔卡↔验证） |
 | 概要设计 | `HLD-1` | Hermes 主会话 | `hm-design` | AN-1 | HLD（组件/接口/选型+备选） |
-| 详细设计（A） | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
-| 合并短设计（B，可选建卡） | `DD-1` | Hermes 主会话 | `hm-design` | AN-1 | 独立评审通过的短设计；复用阶段码，不建 HLD 卡 |
-| 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | 已准出的所选路线设计；有设计卡时依赖 `DD-1` | 分支 commit + done-flag + DoD 勾选 |
+| 详细设计 | `DD-1` | Hermes 主会话 | `hm-design` | HLD-1 | DD（行号锚点/口径/红线/files_scope）、DEV 卡边界 |
+| 代码开发 | `DEV-1..n` | Claude Code | `cc-<角色>` | DD-1 | 分支 commit + done-flag + DoD 勾选 |
 | 验收测试 | `QA-1` | Hermes 审核 | `hm-verify` | 全部 DEV | 交付验证报告 + 看板 comment 证据 |
-| 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 本地合入、验证与清理证据（适用时）+ 文档归档 + 追踪矩阵闭环 + 复盘 + 本批看板归档 |
+| 交付收尾 | `CLS-1` | Hermes 审核 | `hm-delivery` | QA-1 | 文档入库 + 追踪矩阵闭环 + 复盘 + 板归档 |
 
 DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边表达，不靠记忆。
 
@@ -46,13 +43,13 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 | 待执行（异常） | `blocked` / `scheduled` / `triage` | 派发失败达上限 / 等时间 / 需分诊 |
 | 正在运行 | `running` | claim 成功（写 claim_lock+claim_expires） |
 | 正在运行（等验收） | `review` | DEV 交付、验收人未接单 |
-| 已完成 | `done` → `archived` | 验收通过 complete；收尾卡 archive |
+| 已完成 | `done` → `archived` | `DEV done` 表示开发交付；QA 通过独立写回；S7 归档 |
 
 ## 4. 流转规则（谁触发 / 前置 / 命令）
 
 | # | 从 → 到 | 触发者 | 前置 | 命令 |
 |---|---|---|---|---|
-| 1 | — → todo | Hermes 建卡 | 上游已选路线设计准出、字段齐 | `create --assignee <lane>` + `link` |
+| 1 | — → todo | Hermes 建卡 | 上游 DD 完成、字段齐 | `create --assignee <lane>` + `link` |
 | 2 | todo → ready | 板自动 | 父卡全 done | 无（`recompute_ready`）；卡死时 `promote` |
 | 3 | ready → running | 派发器 | 父卡全 done、assignee 命中 lane、无同卡存活进程、并发未满 | `claim --ttl 3600` |
 | 4 | running → running | 派发器 | 每 <15min | `heartbeat <id>` |
@@ -62,14 +59,20 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 | 8 | running → done | 验收人 | DoD 逐条 + 独立构建/实测证据 | `complete --summary "<证据>"` |
 | 9 | running → blocked | 派发器 | 失败≥3 或 lane 崩×2 | `block <id> "<原因>"` |
 | 10 | blocked → ready | Hermes | 原因解除 | `unblock <id>` |
-| 11 | done → archived | `hm-delivery` | 按模板 13 核对本地合入、验证与清理证据（无代码改动标不适用），交付清单及追踪矩阵闭合 | 先 `comment` 留痕，再 `archive <id>` 并读回 |
+| 11 | done → archived | 收尾卡 | 报告归档 + 追踪矩阵闭环 | `archive <id>` |
 
 禁止：`ready→done`（跳级）、`todo→running`（依赖未满足）、`running→ready`（除 TTL 回收并留 comment）。
 
 ## 5. 依赖落板与自检
 
-`hermes kanban --board <板> link <子卡> <父卡>`（边在 `task_links`，`tasks` 表没有 depends_on 列）。
-父卡未 done 时子卡被压回 `todo`，父卡全 done 后自动 `ready`——依赖由板强制，不靠文字。
+新卡用 `hermes kanban --board <板> create ... --parent <父卡>` 同时建边；已有卡用 `hermes kanban --board <板> link <父卡> <子卡>`。先以当前 CLI `link --help` 核参数，再 `show <子卡> --json` 确认 `parents`、`show <父卡> --json` 确认 `children`。替换依赖先连新边再断旧边，避免子卡短暂可派。
+父卡未完成时子卡等待；必验下游要直接依赖 QA 卡而非只依赖 DEV 卡。原生依赖只判父卡状态，不检查 QA 证据或提交版本；不要用巡检评论冒充硬门禁。
+
+### QA 证据写回
+
+1. 独立审核核对 DEV 卡、全长提交、改动范围与复现结果；在签发前重核实际验收提交。DEV 的 `done` 不是 QA 通过。
+2. 只在通过且 QA 卡具备结案条件时运行 `hermes kanban --board <板> complete <QA卡> --summary '<结论>' --metadata '{"wf_qa_v1":{"verdict":"pass","dev_task_id":"<DEV卡>","commit":"<全长提交>","evidence":"<验证报告链接>"}}'`。退回或待补证时写原因和证据，不把 QA 卡完成；版本变化重新审核，不沿用旧 pass。
+3. 用 `hermes kanban --board <板> show <QA卡> --json` 读回结案 run 的 `runs[].metadata.wf_qa_v1` 并匹配卡号、版本、结论和证据；`latest_summary`、评论和 DEV 的 `done` 都不能单独证明。用无 cron 的一次性板复验 `DEV → QA → 下游`，不启动真实 worker。
 自检：线性骨架 5 条边 + DEV 扇出/扇入 2n 条，`T 张卡 ≈ T-1 + 2n` 条边；**没有孤立卡、没有环**。
 
 ## 6. 派发失败矩阵（每格都是踩过的）
@@ -90,8 +93,8 @@ DEV 并行前提：`files_scope` 交集为空；同文件域串行用依赖边�
 ## 7. 子代理放哪里
 
 - **用**：验收复核（必须换模型——同模型自验等于没验）、大规模只读调研（输出易污染主上下文）。
-- **S7**：由专用 `hm-delivery` 独立审核子进程按 `project-workflow` 的 S7 和模板 13 执行；授权确认由主会话与用户完成，不交给通用 subagent 或派发器。
-- **不用**：需求/概设/详设（需用户对话决策权，subagent 无提问权）、开发（已有外部编码 lane，再套一层 = 双倍开销 + 状态两处维护）。
+- **不用**：需求/概设/详设（需用户对话决策权，subagent 无提问权）、收尾归档（机械 3-5 条命令）、
+  开发（已有外部编码 lane，再套一层 = 双倍开销 + 状态两处维护）。
 - **绝不**建「虚拟员工 profile」：profile 就是 dispatcher 的派发单元，等于给抢单开入口。
 
 ## 8. 落地时的口径裁决（避免同一问题反复问用户）
