@@ -437,6 +437,66 @@ if grep -qF "*.Designer.cs" scripts/dispatch-lane.sh; then bad "B15 TASK.md 仍�
 if grep -qF "cx- 前端车道" scripts/dispatch-lane.sh; then bad "B15 仍引用 cx- 前端车道"; else ok "B15 无 cx- 前端车道引用"; fi
 if grep -qF "全代码域" scripts/dispatch-lane.sh; then ok "B15 TASK.md 保留全代码域边界"; else bad "B15 缺全代码域边界"; fi
 
+# ── T-KIT-OBS-DEV-1（B16–B18）：lane 结构化结果落盘 + 中断回收 + watchdog 只读信号 ──
+# B16：正常产出路径（B3 已跑过同款派单）会在 <repo>/.hermes/logs/ 留下
+#      lane-<task_id>-<时间戳>.json，内容含 is_error 等结构化字段。
+#      为什么现在才断言：JSON 文件带时间戳，B3 的卡号已知，按卡号通配查找。
+echo "── B16 lane JSON 落盘（B3 卡）：落盘机制生效 ──"
+# 注意：B3 的假执行器不吐 JSON（stdout 为空），落盘的是零产出占位文件——
+# 这也是设计行为（任务要求：崩溃/零产出分支同样留下该 JSON 文件）。
+# 真实 claude 输出的 is_error/result 字段解析已由 parse_lane_json 单测覆盖
+# （见任务收尾报告），这里断言"派单路径确实落了文件"。
+B16_JSON=$(ls "$TMP/repo/.hermes/logs/"lane-"$B3"-*.json 2>/dev/null | head -1)
+if [[ -n "$B16_JSON" && -f "$B16_JSON" ]]; then
+  ok "B16 lane JSON 已落盘（零产出占位亦为设计行为）：$(basename "$B16_JSON")"
+else
+  bad "B16 找不到 B3 的 lane JSON（$TMP/repo/.hermes/logs/lane-$B3-*.json）"
+fi
+
+# B17：pid 文件生命周期——正常收尾（B3 done / B6 exit=7 blocked）后必须删除；
+# 文件残留会让 watchdog 对已收尾的卡误报 LANE_PID_DEAD。
+echo "── B17 pid 文件正常收尾后删除 ──"
+if ls "$TMP/repo/.hermes/logs/"lane-"$B3".pid >/dev/null 2>&1; then
+  bad "B17 B3 正常 done 后 pid 文件仍残留"
+else
+  ok "B17 B3 正常 done 后 pid 文件已删除"
+fi
+if ls "$TMP/repo/.hermes/logs/"lane-"$B6".pid >/dev/null 2>&1; then
+  bad "B17 B6 失败收尾后 pid 文件仍残留"
+else
+  ok "B17 B6 失败收尾后 pid 文件已删除"
+fi
+
+# B18：静态——trap/pid/落盘/watchdog 信号四要素在源码里齐备。
+# 为什么用静态断言兜底：中断回收路径（kill 正在派单的脚本）难以在套件里
+# 无竞态地真实模拟（要精确掐在 claim 后 worker 运行中），四要素齐全 +
+# B17 生命周期验证已能挡住最常见的回归（trap 被误删/信号名拼错）。
+echo "── B18 静态：落盘/解析/trap/pid 机制在源码齐备 ──"
+if grep -q "trap 'lane_cleanup_on_interrupt EXIT' EXIT" scripts/dispatch-lane.sh \
+   && grep -q "lane_cleanup_on_interrupt INT" scripts/dispatch-lane.sh \
+   && grep -q "lane_cleanup_on_interrupt TERM" scripts/dispatch-lane.sh; then
+  ok "B18 trap（EXIT/INT/TERM）齐备"
+else
+  bad "B18 trap 挂载缺失（中断回收会失效）"
+fi
+# 单引号：${task_id} 是 dispatch-lane.sh 里的字面量，不能让测试脚本的 bash 展开
+if grep -q 'lane-${task_id}.pid' scripts/dispatch-lane.sh; then
+  ok "B18 worker PID 文件登记存在"
+else
+  bad "B18 worker PID 文件登记缺失（watchdog LANE_PID_DEAD 失效）"
+fi
+if grep -q "parse_lane_json" scripts/dispatch-lane.sh \
+   && grep -qF 'lane-${task_id}-$(date' scripts/dispatch-lane.sh; then
+  ok "B18 JSON 落盘与解析调用存在"
+else
+  bad "B18 JSON 落盘/解析缺失"
+fi
+if grep -q "LANE_PID_DEAD" scripts/kanban-watchdog.py; then
+  ok "B18 watchdog LANE_PID_DEAD 信号存在"
+else
+  bad "B18 watchdog LANE_PID_DEAD 信号缺失"
+fi
+
 echo ""
 echo "═══ 结果：$PASS 通过 / $FAIL 失败 ═══"
 [[ "$FAIL" -eq 0 ]] && exit 0 || exit 1

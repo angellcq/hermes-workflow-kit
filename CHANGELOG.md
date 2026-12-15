@@ -4,6 +4,16 @@
 
 ---
 
+## 未发布 — 一线反馈核实后的评审契约、范围冻结与门禁留痕
+
+- 制度层 §6.8 新增「评审输入契约（盲评审能力边界）」：`design_review_runner.py` 无工具不读仓，prompt-file 须附证据包（`file:line` + SHA-256），证据外发现只能标 `needs-evidence`；需核实仓内事实走 `hermes_roles.py review` 读仓路线；评审后写 `.hermes/design-reviews/index.md` 索引。`project-workflow` S3 同步指针。
+- 模板 14 新增 §0「范围声明与门禁口径」（in-scope 白名单 / EX 表 / 三条件门禁 / `[out-of-scope]` 不阻塞）与可实现性证据硬规则（可注入/可 mock 须给成员签名与可见性 `file:line`），§3 补追踪矩阵；制度层 §1.1 S3 准出同步要求。
+- 制度层 §1.1：S2 准出补「澄清/路线确认超时=未批准，阻塞」（`project-workflow` S1/S2 同步）；新增门禁豁免留痕格式 `gate: waived | 批准人 | 时间 | 理由 | 补偿措施`；军规 8 补「连续两轮 in-scope P0 未下降 → 三选一收窄/降级/转读仓评审并留痕」。
+- 修文档自相矛盾：`kanban-executor` 铁律 2 与 §2 把旧 lane 名 `claude-code-lane` 改为 `cc-<角色>` / `hm-*` 合法路由键并说明可派性核对三件；模板 04 assignee 栏补同一核对，DoD 增「测试实跑证据」项。
+- 模板 07 硬规则补「验收命令完整 stdout/stderr 落文件，压缩摘要仅作索引」。
+- 回灌全局独有参考 `skills/project-workflow/references/user-stage-approval.md`（阶段确认偏好）并在 SKILL.md 加指针，版本 1.2.2。
+- 脚本层（lane 结果落盘解析、kill 后卡状态回收）另包处理。
+
 ## 未发布 — PRD 确认设计路线与独立复验
 
 - PRD 确认前核查目标仓库与验证环境，集中提交需用户决策的问题，并明确选择 A（概要设计、详细设计分开）或 B（一份短设计）。

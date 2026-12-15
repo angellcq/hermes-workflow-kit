@@ -20,6 +20,17 @@
 # 退出码: 0 成功完成 / 1 产出校验未通过(已 block) / 2 参数或环境错误
 #         / 3 守卫拒绝派单 / 其他=底层 claude 退出码
 #
+# T-KIT-OBS-DEV-1 新增两个机制：
+#   · lane 结构化结果落盘：claude -p --output-format json 的 stdout 接进临时
+#     文件后落盘 <project_dir>/.hermes/logs/lane-<task_id>-<时间戳>.json，并解析
+#     is_error/num_turns/stop_reason/total_cost_usd；is_error=true /
+#     unrecognized_model / 非零退出时 best-effort 写卡 comment 留痕（旧实现
+#     stdout 直接继承进 cron 日志，模型报错只能靠退出码，无结构化留痕）。
+#   · 中断回收：claim 后记录 worker PID 到 <project_dir>/.hermes/logs/lane-<task_id>.pid，
+#     INT/TERM/EXIT trap 在中断时自动 block(--kind transient)+reclaim 回收卡
+#     （旧实现无 trap，进程被杀后卡停在 running 满 claim TTL 7200s 只能人工
+#     reclaim）；kanban-watchdog.py 以该 pid 文件探活输出 LANE_PID_DEAD 只读信号。
+#
 # 为什么有这个脚本：kit 过去的派单是"会话里手工敲 claude -p"，三个实测问题——
 #   1) 派单不收尾（零产出被当完成，改动躺在工作区被下一个 worker 覆盖）
 #   2) claim 静默失败无人知（工人空转，卡被再派一次，双写同一份文件）
@@ -145,6 +156,94 @@ card_title() {
   "$WF_HERMES" kanban --board "$1" show "$2" 2>/dev/null | sed -n 's/^Task [^:]*:[[:space:]]*//p' | head -1
 }
 
+# ── T-KIT-OBS-DEV-1：lane 结构化结果落盘与解析 ──────────────────
+# 为什么在 bash 侧做而不是塞给 python 一把梭：本脚本其余判定（快照对比、
+# verdict 透传）都在 bash 流程里，JSON 摘要要在 worker 退出后立刻进日志
+# （cron stderr），拆出去反而多一层进程间传文件的路径形态坑。
+
+# logs 目录：确保存在 + 自忽略。为什么自忽略 .gitignore（内容 "*"）：
+# card_check.py 的指纹来自 git status --porcelain + ls-files -o --exclude-standard，
+# lane JSON 落在 <project_dir>/.hermes/logs/ 会被当成 worker 产出 → 真零产出的
+# 卡被判 produced（守卫⑥失效）。kit 仓的 .gitignore 有 .hermes/，但本脚本派往
+# 任意项目仓，不能假设目标仓也忽略了 .hermes；在 logs 目录里放内容为 "*" 的
+# .gitignore 连自身一起忽略，对任何 git 仓都零指纹副作用。
+ensure_lane_logs_dir() {
+  local logs_dir="$1"
+  mkdir -p "$logs_dir" || return 1
+  if [[ ! -f "$logs_dir/.gitignore" ]]; then
+    printf '*\n' > "$logs_dir/.gitignore" 2>/dev/null || true
+  fi
+}
+
+# 解析 lane JSON 并打印一行摘要到 stderr（log）。缺失字段/解析失败安全降级
+# 为 "-"，绝不改变派单结果判定（解析是旁路留痕，主流程只认退出码+快照）。
+# 结果存全局变量 LANE_IS_ERROR / LANE_STOP_REASON / LANE_NUM_TURNS /
+# LANE_COST_USD / LANE_RESULT_TEXT，供失败分支的 best-effort comment 拼正文。
+LANE_IS_ERROR="-"; LANE_STOP_REASON="-"; LANE_NUM_TURNS="-"; LANE_COST_USD="-"; LANE_RESULT_TEXT="-"
+parse_lane_json() {
+  local json_file="$1" parsed kv rest
+  # 原生 python 不认 MSYS 形式路径（py_native_path 注释里的实测事故），先归一
+  json_file="$(py_native_path "$json_file")"
+  parsed="$("$PY_BIN" -c "
+import json, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as fh:
+        d = json.load(fh)
+except Exception:
+    sys.exit(3)
+if not isinstance(d, dict):
+    sys.exit(3)
+def g(k):
+    v = d.get(k)
+    return '' if v is None else str(v)
+print('IERR=' + g('is_error'))
+print('STOP=' + g('stop_reason'))
+print('TURNS=' + g('num_turns'))
+print('COST=' + g('total_cost_usd'))
+print('RSLT=' + g('result')[:400])
+" "$json_file" 2>/dev/null)" || parsed=""
+  while IFS= read -r kv; do
+    rest="${kv#*=}"
+    case "$kv" in
+      IERR=*) LANE_IS_ERROR="${rest:--}" ;;
+      STOP=*) LANE_STOP_REASON="${rest:--}" ;;
+      TURNS=*) LANE_NUM_TURNS="${rest:--}" ;;
+      COST=*) LANE_COST_USD="${rest:--}" ;;
+      RSLT=*) LANE_RESULT_TEXT="${rest:--}" ;;
+    esac
+  done <<EOF2
+$parsed
+EOF2
+  log "lane 结果：is_error=$LANE_IS_ERROR num_turns=$LANE_NUM_TURNS stop_reason=$LANE_STOP_REASON cost_usd=$LANE_COST_USD file=$json_file"
+}
+
+# best-effort 卡上留言：worker 报错（is_error=true / unrecognized_model / 非零
+# 退出）时把结构化摘要写进卡 comment，模型级错误不再只能靠退出码猜。
+# comment 失败绝不上抛（`|| true` + 显式 warn）：留言是旁路留痕，卡状态流转
+# 由主流程负责，留言失败不能反过来把一次成功的派单判成失败。
+lane_error_comment() {
+  # 卡号/板名读全局副本 LANE_TID/LANE_BOARD：本函数可能在任何退出路径被调
+  # （含 trap 链），不依赖 main 的 local 变量（EXIT 后已出栈）。
+  local reason="$1" exit_code="$2"
+  "$WF_HERMES" kanban --board "$LANE_BOARD" comment "$LANE_TID" \
+    "lane 异常留痕：$reason
+task_id=$LANE_TID lane=claude exit=$exit_code
+is_error=$LANE_IS_ERROR num_turns=$LANE_NUM_TURNS stop_reason=$LANE_STOP_REASON cost_usd=$LANE_COST_USD
+result 片段：$LANE_RESULT_TEXT" >/dev/null 2>&1 || warn "卡 $LANE_TID 写异常 comment 失败（best-effort，忽略）"
+}
+
+# worker 退出码 + JSON 摘要统一判定是否值得写异常 comment：
+# 非零退出 / is_error=true / result 文本含 unrecognized_model 三档命中任一即写。
+lane_maybe_error_comment() {
+  local exit_code="$1"
+  if [[ "$exit_code" -ne 0 ]] \
+     || [[ "$LANE_IS_ERROR" == "True" ]] \
+     || [[ "$LANE_IS_ERROR" == "true" ]] \
+     || [[ "$LANE_RESULT_TEXT" == *unrecognized_model* ]]; then
+    lane_error_comment "worker 异常" "$exit_code"
+  fi
+}
+
 # ════════════════════════════════════════════════════════════════
 # 主流程
 # ════════════════════════════════════════════════════════════════
@@ -234,6 +333,40 @@ main() {
     err "多半是父卡未完成或依赖未满足；确认依赖已收口后重试，或 FORCE_DISPATCH=1 硬派"
     return 3
   fi
+
+  # ═══ T-KIT-OBS-DEV-1 需求#8：中断/退出时回收卡状态 ═══
+  # 机制根因：本脚本无 trap 时，进程被 INT/TERM/kill 后卡停在 running，
+  # claim 锁要满 TTL（7200s）才自动过期，期间哨兵守卫②看到 running 直接
+  # 拒派 → 卡死 2 小时只能人工 reclaim。trap 在 claim 成功（卡已 running）
+  # 之后立即挂上：任何异常退出路径都先把卡救回来。
+  # 幂等：handler 先查卡状态，仅 running 才动作；正常完成/失败路径已把卡
+  # 流转成 done/blocked，EXIT trap 再触发时状态检查不命中，不会重复处理。
+  # block 后不顶回 ready：block --kind transient 落 blocked 态，避免哨兵
+  # 立刻重派同一张中断卡（中断原因未明，重派可能再次撞同样的坑）。
+  LANE_TRAP_ARMED=1
+  # trap handler 用全局副本：EXIT trap 在 main return 之后触发，main 的 local
+  # 变量已出栈（bash 动态作用域救不了已返回的栈帧），handler 必须读全局变量。
+  LANE_TID="$task_id"
+  LANE_BOARD="$BOARD"
+  lane_cleanup_on_interrupt() {
+    # 未到 claim 成功（trap 已挂但卡还没 running）→ 无卡可救
+    [[ "${LANE_TRAP_ARMED:-0}" == "1" ]] || return 0
+    [[ "${LANE_FINISHED:-0}" == "1" ]] && return 0   # 正常收尾过，别重复处理
+    # 只救 running：done/blocked 等状态说明主流程已收尾（幂等的关键检查）
+    local st_now
+    st_now="$(card_status "$LANE_TID" "$LANE_BOARD" 2>/dev/null || true)"
+    [[ "$st_now" != "running" ]] && return 0
+    warn "lane 进程被中断/异常退出（信号=$1），自动回收卡 $LANE_TID"
+    # 先 block（--kind transient：临时故障，不进人工池也不顶回 ready）再
+    # reclaim（摘 claim_lock）；顺序沿用既有失败路径的实测结论：block 后
+    # reclaim 不会把卡顶回 ready，熔断/中断语义都保得住。
+    "$WF_HERMES" kanban --board "$LANE_BOARD" block "$LANE_TID" \
+      --kind transient --reason "lane 进程被中断/异常退出，worker 已停（自动回收）" >/dev/null 2>&1 || true
+    "$WF_HERMES" kanban --board "$LANE_BOARD" reclaim "$LANE_TID" >/dev/null 2>&1 || true
+  }
+  trap 'lane_cleanup_on_interrupt EXIT' EXIT
+  trap 'lane_cleanup_on_interrupt INT'  INT
+  trap 'lane_cleanup_on_interrupt TERM' TERM
 
   # ═══ 守卫③b：以 claim 解析出的工作目录为准 ═══
   # `hermes kanban claim` 会把真实工作目录解析出来打印 `Workspace: <path>`
@@ -371,14 +504,100 @@ EOF
   # 项目目录，"只允许访问会话工作目录"的限制会让它读不到 %TEMP% 里的
   # TASK.md（实测会先 Read 失败再 Glob 到处翻，白烧轮次）。
   local add_dir=("--add-dir" "$(py_native_path "$tmpdir")")
-  ( cd "$project_dir" && \
-    "$CLAUDE_BIN" -p "读 $task_md_native 并严格执行。完成后输出修改文件清单与 diff 摘要。" \
-      "${add_dir[@]}" \
-      $WF_CLAUDE_ARGS \
-      "${agent_flag[@]}" "${perm_flag[@]}" \
-      --output-format json
-  )
+
+  # ═══ T-KIT-OBS-DEV-1 需求#7：lane 结构化结果落盘 ═══
+  # 机制根因：claude -p --output-format json 的 stdout 原来直接继承——cron/
+  # 哨兵调用时进日志就散了，result/stop_reason/num_turns/total_cost_usd/
+  # is_error 全部丢失，模型级报错（如 unrecognized_model）只能靠退出码猜。
+  # 现在用一个临时文件接住 stdout，结束后既打印回 stdout（不丢现有行为：
+  # card-sentinel.py 以 stdout=None 继承本脚本 stdout），又落盘持久 JSON。
+  local lane_logs_dir lane_json_file lane_json_tmp lane_pid_file worker_pid=0
+  lane_logs_dir="$(py_native_path "$project_dir")/.hermes/logs"
+  # 目录建不起来（只读盘等）不致命：落盘失败只影响留痕，派单主流程照走
+  if ensure_lane_logs_dir "$lane_logs_dir"; then
+    # 文件名 lane-<task_id>-<YYYYmmdd-HHMMSS>.json：task_id 在前，按 task_id
+    # 排序/通配才能把同一张卡的历史派单聚在一起（时间戳只是防同卡覆盖）。
+    lane_json_file="$lane_logs_dir/lane-${task_id}-$(date +%Y%m%d-%H%M%S).json"
+    lane_json_tmp="$tmpdir/lane-stdout.json"
+  else
+    lane_json_file=""; lane_json_tmp=""
+    warn "lane 日志目录创建失败（$lane_logs_dir），本次 JSON 结果不落盘"
+  fi
+  # worker PID 文件（需求#8 配套）：watchdog 以此探活输出 LANE_PID_DEAD。
+  # 正常收尾删除；进程被杀时文件残留——残留正是 watchdog 判"worker 死"的依据。
+  lane_pid_file="$lane_logs_dir/lane-${task_id}.pid"
+
+  # pid 文件必须在 worker 启动前写好：watchdog 探活窗口要覆盖 worker 的
+  # 整个生命周期，先写后启才不会有"worker 已跑但 pid 未登记"的盲区。
+  # 启动前先写脚本自身 PID 占位（此刻 worker PID 还不存在）；worker 起来后
+  # 覆盖成 worker 真 PID——watchdog 只认第一行的 PID，探活对象必须是 worker。
+  if [[ -n "$lane_json_file" ]]; then
+    printf '%s %s\n' "$$" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$lane_pid_file" 2>/dev/null || lane_pid_file=""
+  fi
+
+  # ── worker 启动（后台 + wait，为的是拿到 worker PID 供中断 kill）──
+  # 子壳先 cd 再 exec claude：exec 让子壳被 claude 本体替换，$! 就是 claude
+  # 的真 PID（不 exec 则 $! 是子壳 PID，kill 它杀不到 claude）。
+  # stdout 去向：临时文件接住（结束后回显 + 落盘）；日志目录建不起来时退回
+  # 直接继承 stdout（保持旧行为，落盘整体放弃——留痕可丢，主流程不能歪）。
+  if [[ -n "$lane_json_tmp" ]]; then
+    ( cd "$project_dir" && exec "$CLAUDE_BIN" -p "读 $task_md_native 并严格执行。完成后输出修改文件清单与 diff 摘要。" \
+        "${add_dir[@]}" \
+        $WF_CLAUDE_ARGS \
+        "${agent_flag[@]}" "${perm_flag[@]}" \
+        --output-format json
+    ) > "$lane_json_tmp" &
+  else
+    ( cd "$project_dir" && exec "$CLAUDE_BIN" -p "读 $task_md_native 并严格执行。完成后输出修改文件清单与 diff 摘要。" \
+        "${add_dir[@]}" \
+        $WF_CLAUDE_ARGS \
+        "${agent_flag[@]}" "${perm_flag[@]}" \
+        --output-format json
+    ) &
+  fi
+  worker_pid=$!
+  # pid 文件覆盖为 worker 真 PID（第一行是 watchdog 探活对象，必须是 worker
+  # 而不是脚本自身：脚本死了 worker 可能还活着，反之脚本活着不代表 worker 活）
+  if [[ -n "$lane_pid_file" && "$worker_pid" -gt 0 ]]; then
+    printf '%s %s\n' "$worker_pid" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$lane_pid_file" 2>/dev/null || true
+  fi
+  # 中断时把 worker 一起带走 + 卡状态回收：INT/TERM 的 handler 必须同时做两件
+  # 事（前面 claim 后挂的 lane_cleanup_on_interrupt 会被这里覆盖，所以这里
+  # 合并两个动作），EXIT 的卡回收 trap 不受影响继续保留。
+  # set -u 下 worker_pid 若未定义（INT 在 claim 后、启动前到达），kill 会抛
+  # unbound variable 把 handler 打断——先判空再 kill。不能用 kill 0 兜底：
+  # POSIX 里 kill 0 是杀整个进程组，会把调用方（哨兵/cron）一起带走。
+  trap '[[ -n "${worker_pid:-}" ]] && kill "$worker_pid" 2>/dev/null; lane_cleanup_on_interrupt INT'  INT
+  trap '[[ -n "${worker_pid:-}" ]] && kill "$worker_pid" 2>/dev/null; lane_cleanup_on_interrupt TERM' TERM
+
+  # 同步等待 + 实时回显：claude 的 JSON 进临时文件（不刷屏），脚本保持前台
+  # wait，SIGINT/TERM 到来时 trap 先杀 worker 再走卡回收。
+  wait "$worker_pid" 2>/dev/null
   worker_rc=$?
+
+  trap - INT TERM   # worker 已退出，中断转发 trap 摘除，避免误杀新进程
+
+  # 原始 JSON 回显到 stdout（保持旧行为：调用方 stdout=None 直接继承），
+  # 再落盘持久文件。落盘失败不影响主流程。
+  if [[ -n "$lane_json_tmp" && -s "$lane_json_tmp" ]]; then
+    cat "$lane_json_tmp"
+    if [[ -n "$lane_json_file" ]]; then
+      cp "$lane_json_tmp" "$lane_json_file" 2>/dev/null \
+        || warn "lane JSON 落盘失败：$lane_json_file"
+    fi
+  elif [[ -n "$lane_json_tmp" ]]; then
+    # 零产出（claude 崩溃没吐 JSON）：也留一个空文件占位，证明 lane 跑过
+    : > "${lane_json_file:-/dev/null}" 2>/dev/null || true
+  fi
+
+  # 解析 JSON 摘要（旁路留痕，失败不影响判定）+ 异常时 best-effort 写卡
+  parse_lane_json "${lane_json_tmp:-$lane_json_file}"
+  # exit=0 但模型级报错（is_error=true / unrecognized_model）：退出码看不出来，
+  # 必须 comment 留痕，否则"假成功"只有 stdout 里有证据而卡上无痕。
+  # worker_rc≠0 的异常 comment 由守卫⑥失败分支统一写（这里重复写会双 comment）。
+  if [[ "$worker_rc" -eq 0 ]]; then
+    lane_maybe_error_comment 0
+  fi
 
   rm -rf "$tmpdir"
 
@@ -386,6 +605,7 @@ EOF
   # worker（claude）底层退出码 ≠ 0：没跑完，不存在"校验产出"，直接 block 并透传。
   # 挡"worker 崩了但脚本当成成功收尾"。
   if [[ "$worker_rc" -ne 0 ]]; then
+    lane_maybe_error_comment "$worker_rc"
     "$WF_HERMES" kanban --board "$BOARD" block "$task_id" \
       "lane($agent_name) 失败 exit=$worker_rc，详见 worker 日志" >/dev/null 2>&1 || true
     # claim 释放（best-effort）：block 只改状态不摘 claim_lock，锁挂着的话
@@ -393,6 +613,8 @@ EOF
     # 后 reclaim 不会把卡顶回 ready，熔断语义保得住。
     "$WF_HERMES" kanban --board "$BOARD" reclaim "$task_id" >/dev/null 2>&1 || true
     log "worker 失败（exit=$worker_rc），卡已 block，已尝试释放 claim"
+    LANE_FINISHED=1
+    [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
     return "$worker_rc"
   fi
 
@@ -403,6 +625,8 @@ EOF
     "$WF_HERMES" kanban --board "$BOARD" complete "$task_id" \
       --summary "lane($agent_name) 完成（跳过产出校验）" --result "exit=0" >/dev/null 2>&1 || true
     log "收尾：complete（跳过产出校验）"
+    LANE_FINISHED=1
+    [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
     return 0
   fi
 
@@ -422,6 +646,8 @@ EOF
       "$WF_HERMES" kanban --board "$BOARD" complete "$task_id" \
         --summary "lane($agent_name) 完成" --result "exit=0 produced" >/dev/null 2>&1 || true
       log "收尾：complete（produced：$verdict_out）"
+      LANE_FINISHED=1
+      [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
       return 0
       ;;
     1)  # EMPTY：假 done，block + 评论留证
@@ -436,12 +662,16 @@ EOF
 派单前快照：$snap_before
 收尾时快照：$snap_after" >/dev/null 2>&1 || true
       err "产出校验未通过（EMPTY），卡已 block，已尝试释放 claim：$verdict_out"
+      LANE_FINISHED=1
+      [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
       return 1
       ;;
     2)  # skip：验证型卡 / 非 git / 显式跳过
       "$WF_HERMES" kanban --board "$BOARD" complete "$task_id" \
         --summary "lane($agent_name) 完成（校验不适用：$verdict_out）" --result "exit=0 skip" >/dev/null 2>&1 || true
       log "收尾：complete（skip：$verdict_out）"
+      LANE_FINISHED=1
+      [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
       return 0
       ;;
     *)  # 判定器异常退出：显式降级为 skip，但必须留痕，不许静默 fail-open
@@ -450,6 +680,8 @@ EOF
         --summary "lane($agent_name) 完成" --result "exit=0 判定器异常未校验" >/dev/null 2>&1 || true
       "$WF_HERMES" kanban --board "$BOARD" comment "$task_id" \
         "判定器异常退出(exit=$verdict_rc)，本次未做校验。派单前快照：$snap_before；收尾时快照：$snap_after" >/dev/null 2>&1 || true
+      LANE_FINISHED=1
+      [[ -n "$lane_pid_file" ]] && rm -f "$lane_pid_file"
       return 0
       ;;
   esac

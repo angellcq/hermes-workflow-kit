@@ -37,13 +37,17 @@ platforms: [windows, linux, macos]
 
    别的项目正在跑的巡检从此静默盯错板；建完保留原指针，之后每条命令显式带 `--board <新板>`。
 
-2. **assignee 是路由键，不是负责人备注**。本 kit 的外部执行者模式下，任务一律派给
+2. **assignee 是路由键，不是负责人备注**。本 kit 只有合法路由键 `cc-<角色>`（Claude Code）与
 
-   **非真实 profile 名**的 lane（如 `claude-code-lane`）——内置 dispatcher 的 profile 门会跳过
+   `hm-<用途>`（Hermes 逻辑角色）——均为**非真实 profile 名**，内置 dispatcher 的 profile 门会跳过
 
-   这类卡，这是防"Hermes 自己抢单跑代码"的机制手段（说明书 §13.2 手段①，本机实测有效：
+   这类卡，这是防"Hermes 自己抢单跑代码"的机制手段（说明书 §13.2 手段①）。可派性核对看三件：
 
-   `hermes kanban assignees` 里 `claude-code-lane` 显示 `ON DISK: no`）。
+   前缀合法、`~/.claude/agents/cc-<角色>.md` 存在、对应板有哨兵覆盖；`hermes kanban assignees` 显示
+
+   `ON DISK: no` 是预期状态，不代表不可派。旧名 `claude-code-lane` 等非 `cc-`/`hm-` 前缀既被网关跳过、
+
+   也被哨兵排除，**禁止再用**。
 
    **禁止把卡 assign 给 `default` 或任何真实 profile 名**，除非明确要走 Hermes 内置 worker。
 
@@ -186,7 +190,7 @@ hermes kanban --board <板> list --status ready --json
 
   写入 = 执行中，等它收尾。只有「无进程 + 白名单源文件 mtime 落不进该卡窗口」才算真未取单。
 
-  说明：lane 卡（assignee=`claude-code-lane`）**不会**进脚本指纹（只有无 assignee 的 ready 卡才发
+  说明：lane 卡（assignee=`cc-*` / `hm-*`）**不会**进脚本指纹（只有无 assignee 的 ready 卡才发
 
   CLAIM_PENDING），所以误派只可能来自 agent 自己的判断——本检查是本技能的义务，别指望指纹兜底。
 

@@ -19,6 +19,9 @@
   3. hermes kanban diagnostics --json —— 活跃诊断项（孤儿 claim_lock、blocked 超期等），
      每项输出一行 DIAG_ACTIVE <task_id>；处置规程见 kanban-executor「超时与孤儿回收」
   4. 哨兵活性（P3B 新增）—— logs/sentinel_state.json 的 mtime 判哨兵僵死（SENTINEL_DEAD）
+  5. lane 进程死亡（T-KIT-OBS-DEV-1）—— running 卡的 workspace 下
+     .hermes/logs/lane-<task_id>.pid 残留且 PID 不存活 → LANE_PID_DEAD（只读信号，
+     不做状态流转；处置：确认 worker 已死后 reclaim 重派或 block --kind needs_input）
 
 用法：
     python kanban-watchdog.py [--board <slug>]
@@ -207,6 +210,23 @@ def board_lines(board: str | None) -> list[str]:
             if drift:
                 lines.append(f"ASSIGNEE_DRIFT {tid} {assignee or 'empty'}")
         elif status == "running" and t.get("started_at"):
+            # T-KIT-OBS-DEV-1 需求#8 配套：lane 进程死亡探测（只读信号）。
+            # 机制根因：dispatch-lane.sh 崩溃/被杀后卡停在 running，claim TTL
+            # 7200s 内哨兵拒派、无人能发现 worker 已死。dispatch-lane.sh 现会在
+            # <repo>/.hermes/logs/lane-<task_id>.pid 登记 worker PID（正常收尾
+            # 删除），文件残留 + PID 不存活 = worker 确认死亡。
+            # 只上报不做状态流转：watchdog 是 monitor 契约的指纹器，任何
+            # claim/reclaim/block/complete 都会改看板状态、可能与人工/哨兵双写。
+            ws_path = (t.get("workspace_path") or "").strip()
+            pid_file = Path(ws_path) / ".hermes" / "logs" / f"lane-{tid}.pid" if ws_path else None
+            if pid_file is not None and pid_file.is_file():
+                try:
+                    first = pid_file.read_text(encoding="utf-8").strip().split("\n")[0]
+                    pid = int(first.split()[0])
+                    if not pid_alive(pid):
+                        lines.append(f"LANE_PID_DEAD {tid} pid={pid}")
+                except (ValueError, IndexError, OSError):
+                    pass  # pid 文件内容异常不误报，留给 IN_PROGRESS_TIMEOUT 兜底
             if now - t["started_at"] > IN_PROGRESS_TIMEOUT:
                 lines.append(f"IN_PROGRESS_TIMEOUT {tid}")
         elif status == "done":
