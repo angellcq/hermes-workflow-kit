@@ -209,18 +209,24 @@ def load_cards(board: str, cfg: dict) -> list[dict]:
 def block_fused(board: str, tid: str, fail_n: int, cfg: dict) -> None:
     """熔断落卡：block --kind needs_input（blocked 态等人工介入）。
 
-    用法核对（hermes kanban block --help）：reason 是【位置参数】，没有
-    -m/--message——曾有实现传 "-m ..." 被 argparse 拒收，而 DEVNULL 把
-    错误吞掉，熔断打印了 fused 卡却没被 block（S5 实测事故）。所以：
-    reason 走位置参数；错误必须可见（捕获 stderr 末行打印），block 失败
-    不致命（卡还在 ready，下轮熔断判定会再试），但不许静默。
+    用法核对（实测 `hermes kanban block --help`）：签名是
+        block [--ids ...] [--kind {...}] task_id [reason ...]
+    `reason` 是 nargs='*' 的位置参数，**必须写在任何选项之前**——写成
+    `block <tid> --kind needs_input <reason>` 时 argparse 报
+    `unrecognized arguments: <reason>`，卡留在 ready（本轮 S5 实测：
+    SKIP fused 打出来了、block 失败、status 仍 ready）。
+
+    历史坑（同一行代码两次踩）：曾传 `-m <reason>` 被 argparse 拒收，而
+    DEVNULL 把错误吞掉 → 熔断打印了 fused 却没 block。所以：位置参数在前、
+    选项在后；错误必须可见（捕获 stderr 末行打印），block 失败不致命
+    （卡还在 ready，下轮熔断判定会再试），但不许静默。
     """
     hermes = find_hermes(cfg=cfg)
     try:
         proc = subprocess.run(
             [hermes, "kanban", "--board", board, "block", tid,
-             "--kind", "needs_input",
-             f"哨兵熔断：连续 {fail_n} 次派单失败，需人工介入"],
+             f"哨兵熔断：连续 {fail_n} 次派单失败，需人工介入",
+             "--kind", "needs_input"],
             capture_output=True, text=True,
             timeout=60,
         )
