@@ -4,6 +4,13 @@
 
 ---
 
+## 未发布 — 部署脚本去掉写死的套件源
+
+- `skills/hermes-workflow-update/scripts/deploy-one-project.sh` 不再有 `${SRC:-D:/...}` 默认盘符：`SRC` 省略时按脚本自身位置自识套件仓库根，自识要过三重特征（上溯三级是 git 工作树 + 存在带下划线的 `Hermes_制度层.md` + 配了 remote 时名字含 `hermes-workflow-kit`），任一不过就退出 2 要求显式传。这样套件搬盘/换机不必改脚本，也不会把项目 `.hermes` 里的镜像副本误当源。
+- 同步修正 `hermes-workflow-update` SKILL 的相关两条坑（版本 1.5.6 → 1.5.7）：原文写死 `F:/Gitee.com/...` 或 `D:/MyCode/...`，两台机器上必有一条是错的。
+
+---
+
 ## 未发布 — PRD 确认设计路线与独立复验
 
 - PRD 确认前核查目标仓库与验证环境，集中提交需用户决策的问题，并明确选择 A（概要设计、详细设计分开）或 B（一份短设计）。

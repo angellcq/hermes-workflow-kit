@@ -6,7 +6,9 @@
 #   bash deploy-one-project.sh <项目根> --prune    # 真镜像：目标里源已无的文件一并删掉
 #
 # 环境变量:
-#   SRC   套件源，缺省 F:/Gitee.com/hermes-workflow-kit
+#   SRC   套件源（hermes-workflow-kit 仓库根）。不写死任何盘符/路径：
+#         省略时按「脚本自身所在的仓库」自识（三重特征见 resolve_src），
+#         自识不到就退出 2，要求显式传。
 #   BAK   备份目录，缺省 <scratch>/deploy/<项目名>-<时间>.tgz 所在目录
 #
 # 为什么要有这个脚本：手工敲 tar 管道容易漏掉三件事——(1) 套件内**移动/删除**资产时
@@ -16,7 +18,29 @@
 # 要到校验阶段才暴露。这三件都硬化进脚本。
 set -uo pipefail
 
-SRC="${SRC:-F:/Gitee.com/hermes-workflow-kit}"
+# 套件源解析：绝不写死盘符/路径。优先级 —— 环境变量 SRC > 脚本自身所在的套件仓库。
+# 自识必须过三重特征，防止把「项目 .hermes 里的镜像副本」误当源（镜像把
+# Hermes_制度层.md 改名成 Hermes制度层.md，且镜像目录不是 git 仓库）：
+#   1) 上溯三级是 git 工作树   2) 存在套件独有的 Hermes_制度层.md（带下划线）
+#   3) 若该仓库配了 remote，其名要含 hermes-workflow-kit（没配 remote 的裸目录放行）
+resolve_src() {
+  if [[ -n "${SRC:-}" ]]; then printf '%s\n' "$SRC"; return 0; fi
+  local self root url
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || return 1
+  root="$(cd "$self/../../.." 2>/dev/null && pwd)" || return 1
+  [[ -f "$root/Hermes_制度层.md" ]] || return 1
+  git -C "$(cygpath -m "$root" 2>/dev/null || printf '%s' "$root")" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  url="$(git -C "$(cygpath -m "$root" 2>/dev/null || printf '%s' "$root")" remote -v 2>/dev/null | head -1)"
+  if [[ -n "$url" && "$url" != *hermes-workflow-kit* ]]; then return 1; fi
+  printf '%s\n' "$root"
+}
+
+if ! SRC="$(resolve_src)"; then
+  echo "✗ 无法确定套件源：请显式传 SRC=<hermes-workflow-kit 仓库根>（脚本不写死任何默认路径）" >&2
+  exit 2
+fi
+# 原生 git 收不到 MSYS 风格 /d/... 路径（本机 path 转换关闭），统一转成 D:/...
+SRC_N="$(cygpath -m "$SRC" 2>/dev/null || echo "$SRC")"
 PROJ_ARG="${1:?用法: deploy-one-project.sh <项目根> [--prune]}"
 PRUNE=0
 [[ "${2:-}" == "--prune" ]] && PRUNE=1
@@ -27,8 +51,9 @@ TS="$(date +%Y%m%d-%H%M%S)"
 WORK="${TMPDIR:-/tmp}/deploy-$NAME-$TS"
 
 # 0) 路径先断言（盘符写错时后面的 tar 会静默建空目录）
-test -d "$PROJ/.hermes" || { echo "✗ $PROJ/.hermes 不存在——检查盘符/路径（D: 与 F: 别混）"; exit 2; }
-test -d "$SRC"           || { echo "✗ 套件源 $SRC 不存在"; exit 2; }
+test -d "$PROJ/.hermes" || { echo "✗ $PROJ/.hermes 不存在——检查盘符/路径"; exit 2; }
+test -d "$SRC"          || { echo "✗ 套件源 $SRC_N 不存在——显式传 SRC=<hermes-workflow-kit 仓库根>"; exit 2; }
+echo "[$NAME] 套件源 = $SRC_N"
 
 mkdir -p "$WORK"
 BAK="$WORK/$NAME-hermes.tgz"
@@ -48,8 +73,6 @@ if [[ -f "$PROJ/.hermes/CHANGELOG.md" && -f "$SRC/CHANGELOG.md" ]]; then
   awk '/^## 项目局部记录（部署时保留）$/{f=1} !f' "$PROJ/.hermes/CHANGELOG.md" > "$WORK/proj-changelog-body.md"
   # b) 套件 CHANGELOG 历史上出现过的行（含被改写的旧措辞）——这些是套件自己的历史，不是项目记录
   HIST="$WORK/kit-changelog-history.txt"
-  # 原生 git 收不到 MSYS 风格 /d/... 路径（本机 path 转换关闭）
-  SRC_N="$(cygpath -m "$SRC" 2>/dev/null || echo "$SRC")"
   if git -C "$SRC_N" rev-parse --git-dir >/dev/null 2>&1; then
     git -C "$SRC_N" log -p --format= -- CHANGELOG.md 2>/dev/null | sed -n 's/^[+-]//p' | sort -u > "$HIST"
   else
@@ -107,4 +130,4 @@ for pair in "Hermes_制度层.md:Hermes制度层.md" "USAGE.md:USAGE.md" "通用
   fi
 done
 echo "[$NAME] 角色=$(ls "$PROJ/.hermes/通用角色库"/*.md 2>/dev/null | wc -l) 废弃=$(ls "$PROJ/.hermes/通用角色库/deprecated"/*.md 2>/dev/null | wc -l) 文件总数=$(find "$PROJ/.hermes" -type f -not -path '*/__pycache__/*' | wc -l)"
-echo "[$NAME] 源版本=$(git -C "$SRC" log --oneline -1)"
+echo "[$NAME] 源版本=$(git -C "$SRC_N" log --oneline -1 2>/dev/null || echo unknown)"
